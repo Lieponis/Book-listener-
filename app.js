@@ -25,7 +25,10 @@ const saveSet = () => store.set('settings', set);
 
 let book = null, bookKey = '', pos = { c: 0, i: 0 }, playing = false, token = 0, engine = set.engine, lang = 'en';
 const curVoice = () => AI_VOICES.find(v => v.id === set.voice[lang] && v.lang === lang) || AI_VOICES.find(v => v.lang === lang);
-const aud = $('aud');
+// two audio players take turns, so the next sentence starts without a gap
+const players = [$('aud'), $('aud2')];
+let aud = players[0];
+const other = () => players[0] === aud ? players[1] : players[0];
 
 /* ---------- loading a book ---------- */
 async function openFile(file) {
@@ -55,7 +58,7 @@ async function openFile(file) {
     renderChapter();
     fillSysVoices();
     updatePill();
-    if (engine === 'ai') ensureAI();
+    if (engine === 'ai') ensureAI().then(() => { if (book === b && !playing) { getAudio(pos.c, pos.i); prefetch(3); } }).catch(() => {});
   } catch (e) {
     console.error(e);
     $('dropMsg').className = 'small err';
@@ -106,14 +109,14 @@ function highlight(scroll = true) {
 }
 
 /* ---------- navigation ---------- */
-function go(c, i) {
+function go(c, i, natural = false) {
   const changed = c !== pos.c;
-  halt();
+  if (natural) token++; else halt();
   pos = { c, i };
   if (changed) renderChapter(); else highlight();
   if (playing) playCurrent();
 }
-function step(d) {
+function step(d, natural = false) {
   let { c, i } = pos;
   i += d;
   if (i < 0) { if (c === 0) i = 0; else { c--; i = book.chapters[c].sents.length - 1; } }
@@ -121,7 +124,7 @@ function step(d) {
     if (c + 1 >= book.chapters.length) { pause(); status('The end.'); return; }
     c++; i = 0;
   }
-  go(c, i);
+  go(c, i, natural);
 }
 function chapter(d) {
   const c = pos.c + d;
@@ -134,14 +137,14 @@ const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AA
 let unlocked = false, audId = '';
 function play() {
   if (!book) return;
-  if (!unlocked && engine === 'ai') { unlocked = true; aud.src = SILENT; aud.play().catch(() => {}); }
+  if (!unlocked && engine === 'ai') { unlocked = true; for (const a of players) { a.src = SILENT; a.play().catch(() => {}); } }
   playing = true; setPlayIcon();
   if (engine === 'ai' && audId === idOf(pos.c, pos.i) && aud.currentTime > 0 && !aud.ended) { aud.play().catch(() => {}); return; }
   playCurrent();
 }
 function pause() { playing = false; setPlayIcon(); token++; aud.pause(); if (window.speechSynthesis) speechSynthesis.cancel(); }
 function stop() { pause(); audId = ''; }
-function halt() { token++; aud.pause(); audId = ''; if (window.speechSynthesis) speechSynthesis.cancel(); newEpoch(); }
+function halt() { token++; for (const a of players) a.pause(); audId = ''; other().dataset.id = ''; if (window.speechSynthesis) speechSynthesis.cancel(); newEpoch(); }
 function setPlayIcon() {
   $('playIco').innerHTML = playing ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
   $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
@@ -210,16 +213,17 @@ function ensureAI(kind = curEng()) {
   E.readyP.catch(() => {});
   return E.readyP;
 }
-function request(id, text) {
+function request(id, text, pauseAfter) {
   const v = curVoice(), p = new Promise((res, rej) => pending.set(id, { res, rej }));
   p.catch(() => {});
-  ENGINES[v.eng].worker.postMessage({ type: 'gen', id, text, voice: v.id, epoch });
+  ENGINES[v.eng].worker.postMessage({ type: 'gen', id, text, voice: v.id, epoch, pause: pauseAfter ?? 0.15 });
   return p;
 }
 function getAudio(c, i) {
   const id = idOf(c, i);
   if (!cache.has(id)) {
-    cache.set(id, request(id, book.chapters[c].sents[i].t));
+    const ss = book.chapters[c].sents;
+    cache.set(id, request(id, ss[i].t, i + 1 >= ss.length ? 0.8 : ss[i + 1].p !== ss[i].p ? 0.45 : 0.15));
     // keep memory in check
     if (cache.size > 40) { const [k, old] = cache.entries().next().value; cache.delete(k); old.then(u => URL.revokeObjectURL(u), () => {}); }
   }
@@ -229,7 +233,7 @@ function newEpoch() {
   epoch++;
   for (const E of Object.values(ENGINES)) E.worker?.postMessage({ type: 'epoch', epoch });
 }
-function prefetch(n = 3) {
+function prefetch(n = 8) {
   let { c, i } = pos;
   for (let k = 0; k < n; k++) {
     i++;
@@ -249,12 +253,15 @@ async function speakAI(tk) {
     clearTimeout(wait);
     if (tk !== token) return;
     if (/^Preparing|^Getting/.test($('status').textContent)) status('');
-    prefetch();
-    audId = idOf(pos.c, pos.i);
-    aud.src = url;
+    const id = idOf(pos.c, pos.i);
+    if (other().dataset.id === id) aud = other();          // already loaded and waiting
+    else { aud.src = url; aud.dataset.id = id; }
+    audId = id;
     aud.playbackRate = set.speed;
     aud.preservesPitch = true;
     await aud.play();
+    prefetch();
+    preloadNext(tk);
   } catch (e) {
     if (tk !== token) return;
     console.error(e);
@@ -263,7 +270,18 @@ async function speakAI(tk) {
     if (playing) playCurrent();
   }
 }
-aud.onended = () => { if (playing && audId && audId === idOf(pos.c, pos.i)) step(1); };
+// put the next sentence into the idle player as soon as it's ready
+async function preloadNext(tk) {
+  let { c, i } = pos; i++;
+  if (i >= book.chapters[c].sents.length) { c++; i = 0; if (c >= book.chapters.length) return; }
+  try {
+    const url = await getAudio(c, i);
+    if (tk !== token) return;
+    const o = other();
+    o.src = url; o.dataset.id = idOf(c, i); o.playbackRate = set.speed; o.preservesPitch = true; o.load();
+  } catch {}
+}
+for (const a of players) a.onended = () => { if (a === aud && playing && audId && audId === idOf(pos.c, pos.i)) step(1, true); };
 
 /* ---------- UI ---------- */
 function status(t) { $('status').textContent = t; }
@@ -277,7 +295,7 @@ $('speed').innerHTML = SPEEDS.map(s => `<option value="${s}">${s}×</option>`).j
 $('speed').value = String(set.speed);
 $('speed').onchange = e => {
   set.speed = +e.target.value; saveSet();
-  aud.playbackRate = set.speed;
+  for (const a of players) a.playbackRate = set.speed;
   if (book) { renderRail(); highlight(false); document.querySelectorAll('#chaps button')[pos.c]?.classList.add('on'); }
   if (playing && engine === 'sys') go(pos.c, pos.i);
 };
@@ -374,5 +392,14 @@ if ('mediaSession' in navigator) {
 }
 // Opened from "Open with" on an installed app
 if ('launchQueue' in window) launchQueue.setConsumer(async p => { if (p.files?.[0]) openFile(await p.files[0].getFile()); });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !location.hostname.endsWith('claude.ai') && !location.hostname.includes('claudeusercontent')) {
+  navigator.serviceWorker.register('sw.js').then(() => {
+    // The service worker adds the headers that let the voice use several CPU cores; it needs one reload to take effect.
+    if (!self.crossOriginIsolated && !sessionStorage.getItem('bl-coi')) {
+      sessionStorage.setItem('bl-coi', '1');
+      if (navigator.serviceWorker.controller) location.reload();
+      else navigator.serviceWorker.addEventListener('controllerchange', () => { if (!book) location.reload(); }, { once: true });
+    }
+  }).catch(() => {});
+}
 updatePill();

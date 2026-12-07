@@ -42,9 +42,32 @@ async function gen(m) {
   try {
     const t0 = performance.now();
     const audio = await tts.generate(m.text, { voice: m.voice });
-    const wav = audio.toWav();
-    self.postMessage({ type: 'audio', id: m.id, wav, secs: audio.audio.length / audio.sampling_rate, took: (performance.now() - t0) / 1000 }, [wav]);
+    const sr = audio.sampling_rate, pcm = trimPad(audio.audio, sr, m.pause);
+    const wav = toWav(pcm, sr);
+    self.postMessage({ type: 'audio', id: m.id, wav, secs: pcm.length / sr, took: (performance.now() - t0) / 1000 }, [wav]);
   } catch (err) {
     self.postMessage({ type: 'genError', id: m.id, message: String(err?.message || err) });
   }
+}
+
+// Cut the silence the model leaves at both ends, then add a natural pause after the sentence.
+function trimPad(pcm, sr, pause) {
+  const thr = 0.01;
+  let a = 0, b = pcm.length - 1;
+  while (a < b && Math.abs(pcm[a]) < thr) a++;
+  while (b > a && Math.abs(pcm[b]) < thr) b--;
+  a = Math.max(0, a - Math.round(sr * 0.02)); b = Math.min(pcm.length - 1, b + Math.round(sr * 0.06));
+  const out = new Float32Array(b - a + 1 + Math.round(sr * (pause ?? 0.15)));
+  out.set(pcm.subarray(a, b + 1));
+  return out;
+}
+
+function toWav(f32, sr) {
+  const buf = new ArrayBuffer(44 + f32.length * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + f32.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, f32.length * 2, true);
+  for (let i = 0; i < f32.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, f32[i])) * 32767, true);
+  return buf;
 }

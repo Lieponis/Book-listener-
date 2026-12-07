@@ -5,7 +5,7 @@ import { createPiperPhonemize } from './lib/piper/piper_phonemize.mjs';
 const VOICE = 'https://huggingface.co/RobertasTa/android-lt/resolve/main/';
 const LIB = new URL('./lib/', import.meta.url).href;
 ort.env.wasm.wasmPaths = LIB + 'ort/';
-ort.env.wasm.numThreads = 1;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
 
 let session = null, wasmBinary = null, dataPkg = null, dictBytes = null, idMap = null;
 let chain = Promise.resolve(), epoch = 0;
@@ -109,7 +109,7 @@ async function gen(m) {
     };
     if (session.inputNames.includes('sid')) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([0n]), [1]);
     const res = await session.run(feeds);
-    const pcm = res[session.outputNames[0]].data;
+    const pcm = trimPad(res[session.outputNames[0]].data, SR, m.pause);
     const wav = toWav(pcm, SR);
     self.postMessage({ type: 'audio', id: m.id, wav, secs: pcm.length / SR, took: (performance.now() - t0) / 1000 }, [wav]);
   } catch (err) {
@@ -128,4 +128,16 @@ function toWav(f32, sr) {
   v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, f32.length * 2, true);
   for (let i = 0; i < f32.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, f32[i] * g)) * 32767, true);
   return buf;
+}
+
+// Cut the silence the model leaves at both ends, then add a natural pause after the sentence.
+function trimPad(pcm, sr, pause) {
+  const thr = 0.01;
+  let a = 0, b = pcm.length - 1;
+  while (a < b && Math.abs(pcm[a]) < thr) a++;
+  while (b > a && Math.abs(pcm[b]) < thr) b--;
+  a = Math.max(0, a - Math.round(sr * 0.02)); b = Math.min(pcm.length - 1, b + Math.round(sr * 0.06));
+  const out = new Float32Array(b - a + 1 + Math.round(sr * (pause ?? 0.15)));
+  out.set(pcm.subarray(a, b + 1));
+  return out;
 }
