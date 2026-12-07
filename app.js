@@ -310,7 +310,7 @@ function fadeLevel() {
 function setSleep(v) {
   sleep = v === 'off' ? null : v === 'chapter' ? { chapter: true } : { left: v * 60000 };
   updateSleep(); closeAllSheets();
-  status(sleep ? (sleep.chapter ? 'Sleep timer: stops at the end of this chapter.' : `Sleep timer: ${v} min.`) : '');
+  status(sleep ? (sleep.chapter ? 'Sleep timer: stops at the end of this chapter.' : `Sleep timer: ${fmtMin(v)}.`) : '');
 }
 function finishSleep() {
   pause(); sleep = null; updateSleep();
@@ -319,7 +319,8 @@ function finishSleep() {
 function updateSleep() {
   const b = $('sleepBtn');
   b.classList.toggle('on', !!sleep);
-  const t = !sleep ? '' : sleep.chapter ? 'Ch. end' : `${Math.floor(sleep.left / 60000)}:${String(Math.floor(sleep.left / 1000) % 60).padStart(2, '0')}`;
+  const L = Math.max(0, sleep?.left || 0), h = Math.floor(L / 3600000), mm = Math.floor(L / 60000) % 60, ss = String(Math.floor(L / 1000) % 60).padStart(2, '0');
+  const t = !sleep ? '' : sleep.chapter ? 'Ch. end' : h ? `${h}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
   $('sleepTxt').textContent = t;
   document.querySelectorAll('#sleepOpts button').forEach(x => x.classList.toggle('on', sleep ? (sleep.chapter ? x.dataset.v === 'chapter' : false) : x.dataset.v === 'off'));
 }
@@ -332,8 +333,26 @@ setInterval(() => {
   if (before > FADE && sleep.left <= FADE) go(pos.c, pos.i, false);   // restart this sentence in fade mode
   if (sleep.left <= -10000) finishSleep();                            // safety: never run on past the timer
 }, 1000);
-$('sleepBtn').onclick = () => { updateSleep(); openSheetEl('sleepSheet'); };
-$('sleepOpts').onclick = e => { const b = e.target.closest('button'); if (b) setSleep(b.dataset.v === 'off' || b.dataset.v === 'chapter' ? b.dataset.v : +b.dataset.v); };
+$('sleepBtn').onclick = () => { updateSleep(); openSheetEl('sleepSheet'); showWheel(); };
+// scroll wheel: 5 minutes to 3 hours in 5-minute steps
+const MINS = Array.from({ length: 36 }, (_, k) => (k + 1) * 5);
+const fmtMin = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + ' min' : ''}`;
+const wheel = $('wheel');
+wheel.innerHTML = MINS.map(m => `<div>${fmtMin(m)}</div>`).join('');
+const wheelIdx = () => Math.max(0, Math.min(MINS.length - 1, Math.round(wheel.scrollTop / 44)));
+const markWheel = () => { const k = wheelIdx(); wheel.querySelectorAll('div').forEach((d, j) => d.classList.toggle('sel', j === k)); };
+wheel.addEventListener('scroll', () => requestAnimationFrame(markWheel), { passive: true });
+wheel.onclick = e => { const d = e.target.closest('div'); if (d) wheel.scrollTo({ top: [...wheel.children].indexOf(d) * 44, behavior: 'smooth' }); };
+wheel.onkeydown = e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); wheel.scrollTo({ top: (wheelIdx() + (e.key === 'ArrowDown' ? 1 : -1)) * 44, behavior: 'smooth' }); } };
+function showWheel() {
+  const m = sleep && !sleep.chapter ? Math.ceil(sleep.left / 300000) * 5 : store.get('sleepMin', 30);
+  wheel.scrollTop = (Math.max(1, Math.min(36, m / 5)) - 1) * 44; markWheel();
+}
+$('sleepOpts').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.v === 'wheel') { const m = MINS[wheelIdx()]; store.set('sleepMin', m); setSleep(m); }
+  else setSleep(b.dataset.v);
+};
 
 /* ---------- start: reopen the last book where you left off ---------- */
 (async () => {

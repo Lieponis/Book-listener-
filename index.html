@@ -113,10 +113,18 @@ select,.pill{height:40px;border:1px solid var(--rim);border-radius:999px;backgro
 .lib-open small{color:var(--mut);font-size:13px}
 .lib-del{width:44px;height:44px;border-radius:50%;color:var(--mut);display:grid;place-items:center;margin-right:6px}.lib-del svg{width:18px;height:18px}
 .lib-del:hover{background:var(--rim)}
-.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.opts{display:grid;grid-template-columns:1fr 1.6fr;gap:8px;margin-top:12px}
 .opts button{min-height:52px;border-radius:16px;background:light-dark(rgba(255,255,255,.75),rgba(28,28,30,.6));border:1px solid var(--rim);font-weight:600;font-size:15px}
-.opts button[data-v=chapter]{grid-column:span 4}
-.opts button.on{background:var(--fill);color:var(--on-tint)}
+.opts .start{grid-column:span 2;background:var(--fill);color:var(--on-tint);border-color:transparent;box-shadow:0 8px 20px var(--glow)}
+.opts button.on:not(.start){outline:2px solid var(--tint)}
+/* iOS-style scroll wheel */
+.wheel-wrap{position:relative;height:220px;border-radius:18px;background:light-dark(rgba(255,255,255,.6),rgba(28,28,30,.5));border:1px solid var(--rim);overflow:hidden}
+.wheel-wrap::before{content:"";position:absolute;left:8px;right:8px;top:88px;height:44px;border-radius:12px;background:var(--hl);pointer-events:none}
+.wheel-wrap::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(light-dark(rgba(255,255,255,.95),rgba(28,28,30,.95)),transparent 35%,transparent 65%,light-dark(rgba(255,255,255,.95),rgba(28,28,30,.95)))}
+.wheel{height:100%;overflow-y:auto;scroll-snap-type:y mandatory;padding:88px 0;scrollbar-width:none;overscroll-behavior:contain}
+.wheel::-webkit-scrollbar{display:none}
+.wheel div{height:44px;line-height:44px;text-align:center;scroll-snap-align:center;font-size:21px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--mut);transition:color .15s,transform .15s}
+.wheel div.sel{color:var(--ink);font-weight:600;transform:scale(1.08)}
 #sleepBtn{gap:5px;padding:0 12px}#sleepBtn.on{background:var(--fill);color:var(--on-tint);border-color:transparent}#sleepTxt:empty{display:none}
 @keyframes rise{from{transform:translateY(40px);opacity:0}}@keyframes fade{from{opacity:0}}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:var(--glass2)}}
@@ -199,10 +207,10 @@ select,.pill{height:40px;border:1px solid var(--rim);border-radius:999px;backgro
 <div class="sheet" id="sleepSheet">
  <div class="panel glass" role="dialog" aria-modal="true" aria-labelledby="sh">
   <h3 id="sh">Sleep timer</h3>
-  <p class="small" style="margin:4px 0 10px">Counts down while it reads, then fades out over the last 30 seconds and stops.</p>
+  <p class="small" style="margin:4px 0 10px">Scroll to choose, up to 3 hours. It counts down while it reads, then fades out over the last 30 seconds and stops.</p>
+  <div class="wheel-wrap"><div class="wheel" id="wheel" tabindex="0" aria-label="Minutes"></div></div>
   <div id="sleepOpts" class="opts">
-   <button data-v="off">Off</button><button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button>
-   <button data-v="30">30 min</button><button data-v="45">45 min</button><button data-v="60">1 hour</button><button data-v="chapter">End of chapter</button>
+   <button data-v="off">Off</button><button data-v="chapter">End of chapter</button><button data-v="wheel" class="start">Start timer</button>
   </div>
  </div>
 </div>
