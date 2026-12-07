@@ -117,8 +117,8 @@ function step(d, natural = false) {
 async function chapter(d) {
   const c = pos.c + d;
   if (am) {
-    if (d < 0 && audio.currentTime > 5) { audio.currentTime = 0; return; }
-    if (c >= 0 && c < book.chapters.length && await playChapterAudio(c, 0)) return;
+    if (d < 0 && audSeek(pos.c, 0, 5)) return;
+    if (c >= 0 && c < book.chapters.length && (audSeek(c, 0) || await playChapterAudio(c, 0))) return;
     exitAudio();
   }
   if (d < 0 && pos.i > 2) return go(pos.c, 0);
@@ -248,8 +248,7 @@ $('nextCh').onclick = () => book && chapter(1);
 $('chaps').onclick = e => { const b = e.target.closest('button'); if (b) { go(+b.dataset.c, 0); document.body.classList.remove('rail-open'); } };
 $('text').onclick = e => {
   const s = e.target.closest('.s'); if (!s) return;
-  const k = +s.dataset.i - (am?.i0 ?? 0);
-  if (am && k >= 0 && audio.duration) { audio.currentTime = am.offs[k] / am.total * audio.duration; if (!playing) play(); return; }
+  if (am && audSeek(pos.c, +s.dataset.i)) { if (!playing) play(); return; }
   if (am) exitAudio();
   go(pos.c, +s.dataset.i); if (!playing) play();
 };
@@ -403,12 +402,15 @@ function textFrom(c, i) {
   return { text: text.trim(), offs, total: text.length || 1 };
 }
 // Chapter audio is kept on this device per book, so a whole book made once plays chapter after chapter.
-const SEP = '\n@@@\n';
+const SEP = '\n\n';
 const audId = (key, c) => key + '|' + c;
 const audRange = key => IDBKeyRange.bound(key + '|', key + '|￿');
-const getAud = (key, c) => tx('readonly', st => st.get(audId(key, c)), 'audio').catch(() => null);
+// A record holds one file that covers n chapters from its start chapter (n is 1 when the shortcut made one file per chapter).
+const audStart = r => +r.id.split('|').pop();
+const audAll = () => tx('readonly', st => st.getAll(audRange(bookKey)), 'audio').then(a => a || []).catch(() => []);
+const getAud = async (key, c) => (await audAll()).find(r => c >= audStart(r) && c < audStart(r) + (r.n || 1)) || null;
 const dropAudio = key => tx('readwrite', st => st.delete(audRange(key)), 'audio').catch(() => {});
-async function audioChapters() { try { return (await tx('readonly', st => st.getAllKeys(audRange(bookKey)), 'audio') || []).map(k => +k.split('|').pop()); } catch { return []; } }
+async function audioChapters() { const out = []; for (const r of await audAll()) for (let k = 0; k < (r.n || 1); k++) out.push(audStart(r) + k); return [...new Set(out)]; }
 async function showAudioState() {
   const have = await audioChapters(), n = book ? book.chapters.length : 0;
   const ready = have.filter(c => c >= pos.c).length;
@@ -428,7 +430,7 @@ async function showAudioState() {
 const SHORTCUT_URL = '';
 // Coming back from Shortcuts: show the sheet with the one button that adds the new audio.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && book && store.get('amWait', false)) { showAudioState(); openSheetEl('lockSheet'); $('lockMsg').textContent = 'Welcome back. Tap the button and choose the new files (tap Select, then pick them all).'; }
+  if (document.visibilityState === 'visible' && book && store.get('amWait', false)) { showAudioState(); openSheetEl('lockSheet'); $('lockMsg').textContent = 'Welcome back. Tap the button and choose the newest file.'; }
 });
 async function runShortcut(whole) {
   if (!book) return;
@@ -452,8 +454,12 @@ $('audFile').onchange = async e => {
   const from = store.get('amFrom', null), ok = from && from.key === bookKey;
   const c0 = ok ? from.c : pos.c, i0 = ok ? from.i : pos.i;
   $('lockMsg').textContent = 'Saving audio on this device…';
+  // One file for several chapters (the shortcut read everything in one go): it covers them all.
+  const span = files.length === 1 && ok && from.n > 1 ? from.n : 1;
+  const end = Math.min(book.chapters.length, c0 + Math.max(files.length, span));
+  for (const r of await audAll()) { const a = audStart(r), b = a + (r.n || 1); if (a < end && b > c0) await tx('readwrite', st => st.delete(r.id), 'audio').catch(() => {}); }
   for (let k = 0; k < files.length && c0 + k < book.chapters.length; k++) {
-    try { await tx('readwrite', st => st.put({ id: audId(bookKey, c0 + k), i: k ? 0 : i0, blob: files[k] }), 'audio'); }
+    try { await tx('readwrite', st => st.put({ id: audId(bookKey, c0 + k), i: k ? 0 : i0, n: Math.min(span, book.chapters.length - c0), blob: files[k] }), 'audio'); }
     catch { $('lockMsg').textContent = 'Not enough space to keep all the audio. Playing what fits.'; break; }
   }
   navigator.storage?.persist?.().catch(() => {});
@@ -463,27 +469,50 @@ $('audFile').onchange = async e => {
 async function playChapterAudio(c, i) {
   const r = await getAud(bookKey, c);
   if (!r) return false;
-  startAudio(r.blob, c, Math.max(i ?? 0, r.i || 0));
+  startAudio(r, c, i || 0);
   return true;
 }
-function startAudio(blob, c, i) {
+function startAudio(r, c, i) {
   halt();
-  i = i || 0;
-  am = { c, i0: i, ...textFrom(c, i) };
-  if (c !== pos.c) { pos = { c, i: am.i0 }; renderChapter(); } else { pos.i = am.i0; highlight(); }
+  const start = audStart(r), n = r.n || 1, marks = [];   // marks: where each sentence starts in the file's text
+  let total = 0;
+  for (let cc = start; cc < start + n && cc < book.chapters.length; cc++) {
+    const t = textFrom(cc, cc === start ? r.i || 0 : 0), i0 = cc === start ? r.i || 0 : 0;
+    t.offs.forEach((o, k) => marks.push({ c: cc, i: i0 + k, o: total + o }));
+    total += t.total + 2;
+  }
+  am = { start, n, marks, total: total || 1, cur: c };
   if (audio.src) URL.revokeObjectURL(audio.src);
-  audio.src = URL.createObjectURL(blob);
+  audio.src = URL.createObjectURL(r.blob);
   audio.playbackRate = set.speed;
+  pos = { c, i: Math.max(i, c === start ? r.i || 0 : 0) }; renderChapter();
+  const m = am.marks.find(x => x.c === pos.c && x.i >= pos.i);
+  if (m && m.o > 0) audio.addEventListener('loadedmetadata', () => { audio.currentTime = m.o / am.total * audio.duration; }, { once: true });
   closeAllSheets();
   status('Playing chapter audio. You can lock the screen now.');
   play();
 }
+// Jump within the current file to a sentence; false when it isn't in this file. slack: only if already past it by that many seconds.
+function audSeek(c, i, slack = 0) {
+  if (!am || !audio.duration) return false;
+  const m = am.marks.find(x => x.c === c && x.i >= i);
+  if (!m) return false;
+  const t = m.o / am.total * audio.duration;
+  if (slack && audio.currentTime - t < slack) return false;
+  audio.currentTime = t; return true;
+}
 function exitAudio() { if (!am) return; audio.pause(); am = null; status(''); }
 audio.ontimeupdate = () => {
   if (!am || !audio.duration) return;
-  const ch = am.total * audio.currentTime / audio.duration;
-  let k = 0; while (k + 1 < am.offs.length && am.offs[k + 1] <= ch) k++;
-  if (am.i0 + k !== pos.i) { pos.i = am.i0 + k; highlight(); }
+  const ch = am.total * audio.currentTime / audio.duration, ms = am.marks;
+  let lo = 0, hi = ms.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ms[mid].o <= ch) lo = mid; else hi = mid - 1; }
+  const m = ms[lo];
+  if (m && m.c !== pos.c) {
+    pos = { c: m.c, i: m.i }; renderChapter();
+    if (sleep?.chapter && m.c !== am.cur) { am.cur = m.c; return finishSleep(); }
+    am.cur = m.c;
+  } else if (m && m.i !== pos.i) { pos.i = m.i; highlight(); }
   if (sleep && !sleep.chapter) {
     sleep.left -= Math.max(0, (audio.currentTime - (am.lastT ?? audio.currentTime))) / set.speed * 1000; updateSleep();
     if (sleep.left <= 0) { finishSleep(); }
@@ -493,7 +522,7 @@ audio.ontimeupdate = () => {
 audio.onseeking = () => { if (am) am.lastT = null; };
 audio.onended = async () => {
   if (!am) return;
-  const next = am.c + 1;
+  const next = am.start + am.n;
   if (sleep?.chapter) { am = null; playing = false; setPlayIcon(); sleep = null; updateSleep(); if (next < book.chapters.length) { pos = { c: next, i: 0 }; renderChapter(); } return; }
   if (next < book.chapters.length && await playChapterAudio(next, 0)) return;   // keeps going while locked
   am = null; playing = false; setPlayIcon();
