@@ -7,16 +7,24 @@ const store = {
   set(k, v) { try { localStorage.setItem('bl:' + k, JSON.stringify(v)); } catch {} }
 };
 
+// Natural voices that run on the device. Kokoro speaks English, Ingutė (Piper) speaks Lithuanian.
 const AI_VOICES = [
-  ['af_heart', 'Heart · US woman'], ['af_bella', 'Bella · US woman'], ['af_nicole', 'Nicole · US woman, soft'],
-  ['am_michael', 'Michael · US man'], ['am_fenrir', 'Fenrir · US man'], ['am_puck', 'Puck · US man'],
-  ['bf_emma', 'Emma · UK woman'], ['bm_george', 'George · UK man'], ['bm_fable', 'Fable · UK man']
-];
+  ['af_heart', 'Heart', 'US woman', 'en', 'kokoro'], ['af_bella', 'Bella', 'US woman', 'en', 'kokoro'], ['af_nicole', 'Nicole', 'US woman, soft', 'en', 'kokoro'],
+  ['am_michael', 'Michael', 'US man', 'en', 'kokoro'], ['am_fenrir', 'Fenrir', 'US man', 'en', 'kokoro'], ['am_puck', 'Puck', 'US man', 'en', 'kokoro'],
+  ['bf_emma', 'Emma', 'UK woman', 'en', 'kokoro'], ['bm_george', 'George', 'UK man', 'en', 'kokoro'], ['bm_fable', 'Fable', 'UK man', 'en', 'kokoro'],
+  ['lt_ingute', 'Ingutė', 'moteris', 'lt', 'piper']
+].map(([id, name, desc, lang, eng]) => ({ id, name, desc, lang, eng }));
+const ENGINES = {
+  kokoro: { file: './tts-worker.js', label: 'English AI voice (Kokoro)', size: 'about 90 MB' },
+  piper: { file: './piper-worker.js', label: 'Lithuanian AI voice (Ingutė)', size: 'about 85 MB' }
+};
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
-const set = Object.assign({ engine: 'ai', aiVoice: 'af_heart', sysVoice: '', gpu: false, speed: 1 }, store.get('settings', {}));
+const set = Object.assign({ engine: 'ai', voice: { en: 'af_heart', lt: 'lt_ingute' }, sysVoice: '', gpu: false, speed: 1 }, store.get('settings', {}));
+if (typeof set.voice !== 'object') set.voice = { en: 'af_heart', lt: 'lt_ingute' };
 const saveSet = () => store.set('settings', set);
 
-let book = null, bookKey = '', pos = { c: 0, i: 0 }, playing = false, token = 0, engine = set.engine;
+let book = null, bookKey = '', pos = { c: 0, i: 0 }, playing = false, token = 0, engine = set.engine, lang = 'en';
+const curVoice = () => AI_VOICES.find(v => v.id === set.voice[lang] && v.lang === lang) || AI_VOICES.find(v => v.lang === lang);
 const aud = $('aud');
 
 /* ---------- loading a book ---------- */
@@ -35,10 +43,9 @@ async function openFile(file) {
     book = b;
     bookKey = 'pos:' + file.name + ':' + file.size;
     engine = set.engine;
-    if (book.lang && !/^en\b/i.test(book.lang) && engine === 'ai') {
-      engine = 'sys';
-      status(`This book is marked as "${book.lang}". The AI voice only speaks English, so I'm using a device voice.`);
-    } else status('');
+    lang = store.get('lang:' + bookKey, null) || detectLang(book);
+    status('');
+    if (lang === 'other' && engine === 'ai') { engine = 'sys'; status(`This book's language ("${book.lang}") has no AI voice yet, so I'm using a device voice.`); }
     document.body.classList.add('has-book');
     $('title').textContent = book.title;
     document.title = book.title + ' · Book Listener';
@@ -57,6 +64,12 @@ async function openFile(file) {
   }
 }
 
+function detectLang(b) {
+  if (b.lang) return /^lt/i.test(b.lang) ? 'lt' : /^en/i.test(b.lang) ? 'en' : 'other';
+  const sample = b.chapters.slice(0, 4).map(c => c.paras.join(' ')).join(' ').slice(0, 20000);
+  const letters = (sample.match(/\p{L}/gu) || []).length || 1;
+  return (sample.match(/[ąčęėįšųūž]/gi) || []).length / letters > 0.01 ? 'lt' : 'en';
+}
 const mins = chars => Math.max(1, Math.round(chars / 15 / 60 / (set.speed || 1)));
 function renderRail() {
   $('chaps').innerHTML = book.chapters.map((c, k) =>
@@ -147,11 +160,11 @@ function playCurrent() {
 let sysVoices = [];
 function fillSysVoices() {
   if (!window.speechSynthesis) return;
-  const lang = (book?.lang || navigator.language || 'en').slice(0, 2).toLowerCase();
-  const score = v => (v.lang.toLowerCase().startsWith(lang) ? 100 : 0) + (/premium|enhanced|natural|neural|siri/i.test(v.name) ? 20 : 0) + (/google/i.test(v.name) ? 8 : 0) + (v.localService ? 5 : 0);
+  const want = (lang !== 'other' ? lang : book?.lang || navigator.language || 'en').slice(0, 2).toLowerCase();
+  const score = v => (v.lang.toLowerCase().startsWith(want) ? 100 : 0) + (/premium|enhanced|natural|neural|siri/i.test(v.name) ? 20 : 0) + (/google/i.test(v.name) ? 8 : 0) + (v.localService ? 5 : 0);
   sysVoices = speechSynthesis.getVoices().slice().sort((a, b) => score(b) - score(a));
   $('sysVoice').innerHTML = sysVoices.map((v, k) => `<option value="${k}">${esc(v.name)} (${esc(v.lang)})${v.localService ? '' : ' · needs internet'}</option>`).join('') || '<option>No device voices found</option>';
-  const k = sysVoices.findIndex(v => v.voiceURI === set.sysVoice && v.lang.toLowerCase().startsWith(lang));
+  const k = sysVoices.findIndex(v => v.voiceURI === set.sysVoice && v.lang.toLowerCase().startsWith(want));
   $('sysVoice').value = String(Math.max(0, k));
 }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = fillSysVoices;
@@ -168,39 +181,45 @@ function speakSys(text, tk) {
   setTimeout(() => { if (tk === token) speechSynthesis.speak(u); }, 30);
 }
 
-/* AI voice (Kokoro in a worker) */
-let worker = null, aiState = 'off', aiReadyP = null, epoch = 0, slow = 0;
+/* AI voices: one worker per engine */
+let epoch = 0, slow = 0;
 const pending = new Map(), cache = new Map();
-const idOf = (c, i) => `${c}:${i}:${set.aiVoice}`;
-function ensureAI() {
-  if (aiReadyP) return aiReadyP;
-  aiState = 'loading'; aiUI('Downloading the voice model…');
-  aiReadyP = new Promise((res, rej) => {
-    worker = new Worker(new URL('./tts-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data: m }) => {
-      if (m.type === 'progress') { $('meter').style.width = (100 * m.loaded / m.total) + '%'; aiUI(`Downloading the voice model… ${(m.loaded / 1e6).toFixed(0)} of ${(m.total / 1e6).toFixed(0)} MB`); if (playing) status('Downloading the AI voice (once only)… ' + Math.round(100 * m.loaded / m.total) + '%'); }
-      if (m.type === 'ready') { aiState = 'ready'; $('meter').style.width = '100%'; aiUI('Ready, saved on this device' + (m.device === 'webgpu' ? ' (graphics card)' : '') + '.'); if (playing) status(''); res(); }
-      if (m.type === 'error') { aiState = 'error'; aiReadyP = null; worker.terminate(); worker = null; aiUI("Couldn't load the AI voice: " + m.message); rej(new Error(m.message)); }
+const idOf = (c, i) => `${c}:${i}:${curVoice()?.id}`;
+const curEng = () => curVoice()?.eng || 'kokoro';
+function ensureAI(kind = curEng()) {
+  const E = ENGINES[kind];
+  if (E.readyP) return E.readyP;
+  E.state = 'loading'; aiUI('Downloading the voice model (' + E.size + ', only once)…');
+  E.readyP = new Promise((res, rej) => {
+    E.worker = new Worker(new URL(E.file, import.meta.url), { type: 'module' });
+    E.worker.onmessage = ({ data: m }) => {
+      const mine = kind === curEng();
+      if (m.type === 'progress' && mine) { $('meter').style.width = (100 * m.loaded / m.total) + '%'; aiUI(`Downloading ${E.label}… ${(m.loaded / 1e6).toFixed(0)} of ${(m.total / 1e6).toFixed(0)} MB`); if (playing) status('Downloading the AI voice (once only)… ' + Math.round(100 * m.loaded / m.total) + '%'); }
+      if (m.type === 'ready') { E.state = 'ready'; if (mine) { $('meter').style.width = '100%'; aiUI('Ready, saved on this device' + (m.device === 'webgpu' ? ' (graphics card)' : '') + '.'); if (playing) status(''); } res(); }
+      if (m.type === 'error') { E.state = 'error'; E.readyP = null; E.worker.terminate(); E.worker = null; if (mine) aiUI("Couldn't load the AI voice: " + m.message); rej(new Error(m.message)); }
       if (m.type === 'audio') {
         const url = URL.createObjectURL(new Blob([m.wav], { type: 'audio/wav' }));
         pending.get(m.id)?.res(url); pending.delete(m.id);
         slow = m.took > m.secs / set.speed ? slow + 1 : 0;
-        if (slow === 4 && !set.gpu) status('This device makes the AI voice a little slower than it reads, so you may hear short gaps. The device voice has none.');
+        if (slow === 4 && !set.gpu) status('This device makes the AI voice a little slower than it reads, so you may hear short gaps.');
       }
       if (m.type === 'genError' || m.type === 'skipped') { pending.get(m.id)?.rej(new Error(m.message || 'skipped')); pending.delete(m.id); cache.delete(m.id); }
     };
-    worker.postMessage({ type: 'load', gpu: set.gpu });
+    E.worker.postMessage({ type: 'load', gpu: set.gpu });
   });
-  aiReadyP.catch(() => {});
-  return aiReadyP;
+  E.readyP.catch(() => {});
+  return E.readyP;
+}
+function request(id, text) {
+  const v = curVoice(), p = new Promise((res, rej) => pending.set(id, { res, rej }));
+  p.catch(() => {});
+  ENGINES[v.eng].worker.postMessage({ type: 'gen', id, text, voice: v.id, epoch });
+  return p;
 }
 function getAudio(c, i) {
   const id = idOf(c, i);
   if (!cache.has(id)) {
-    const p = new Promise((res, rej) => pending.set(id, { res, rej }));
-    p.catch(() => {});
-    cache.set(id, p);
-    worker.postMessage({ type: 'gen', id, text: book.chapters[c].sents[i].t, voice: set.aiVoice, epoch });
+    cache.set(id, request(id, book.chapters[c].sents[i].t));
     // keep memory in check
     if (cache.size > 40) { const [k, old] = cache.entries().next().value; cache.delete(k); old.then(u => URL.revokeObjectURL(u), () => {}); }
   }
@@ -208,7 +227,7 @@ function getAudio(c, i) {
 }
 function newEpoch() {
   epoch++;
-  if (worker) worker.postMessage({ type: 'epoch', epoch });
+  for (const E of Object.values(ENGINES)) E.worker?.postMessage({ type: 'epoch', epoch });
 }
 function prefetch(n = 3) {
   let { c, i } = pos;
@@ -220,7 +239,7 @@ function prefetch(n = 3) {
 }
 async function speakAI(tk) {
   try {
-    if (aiState !== 'ready') status('Getting the AI voice ready…');
+    if (ENGINES[curEng()].state !== 'ready') status('Getting the AI voice ready…');
     await ensureAI();
     if (tk !== token) return;
     const wait = setTimeout(() => tk === token && status('Preparing voice…'), 400);
@@ -250,7 +269,7 @@ aud.onended = () => { if (playing && audId && audId === idOf(pos.c, pos.i)) step
 function status(t) { $('status').textContent = t; }
 function aiUI(t) { $('aiState').textContent = t; }
 function updatePill() {
-  const name = engine === 'ai' ? (AI_VOICES.find(v => v[0] === set.aiVoice) || AI_VOICES[0])[1].split(' ·')[0] : (sysVoice()?.name || 'Device').split(/[(-]/)[0].trim();
+  const name = engine === 'ai' ? curVoice()?.name : (sysVoice()?.name || 'Device').split(/[(-]/)[0].trim();
   $('voicePill').textContent = (engine === 'ai' ? '✦ ' : '') + name;
   $('voicePill').title = engine === 'ai' ? 'Natural AI voice' : 'Device voice';
 }
@@ -262,12 +281,20 @@ $('speed').onchange = e => {
   if (book) { renderRail(); highlight(false); document.querySelectorAll('#chaps button')[pos.c]?.classList.add('on'); }
   if (playing && engine === 'sys') go(pos.c, pos.i);
 };
-$('aiVoice').innerHTML = AI_VOICES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
-$('aiVoice').value = set.aiVoice;
+function fillAiVoices() {
+  $('aiVoice').innerHTML = AI_VOICES.filter(v => v.lang === lang).map(v => `<option value="${v.id}">${v.name} · ${v.desc}</option>`).join('');
+  $('aiVoice').value = curVoice()?.id || '';
+  $('bookLang').value = lang;
+  $('gpuRow').hidden = !('gpu' in navigator) || curEng() !== 'kokoro';
+  const E = ENGINES[curEng()];
+  $('meter').style.width = E.state === 'ready' ? '100%' : '0';
+  aiUI(E.state === 'ready' ? 'Ready, saved on this device.' : E.state === 'loading' ? 'Downloading…' : E.state === 'error' ? "The last download didn't work. Check the internet connection and press Test voice." : `Downloads ${E.size} the first time, then works offline.`);
+}
 $('gpu').checked = set.gpu;
 $('gpuRow').hidden = !('gpu' in navigator);
 
 function syncSheet() {
+  fillAiVoices();
   document.querySelectorAll('[name=eng]').forEach(r => r.checked = r.value === engine);
   $('aiOpts').hidden = engine !== 'ai'; $('sysOpts').hidden = engine !== 'sys';
 }
@@ -278,28 +305,36 @@ $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
 document.querySelectorAll('[name=eng]').forEach(r => r.onchange = () => {
   const was = playing; if (book) halt();
-  engine = set.engine = r.value; saveSet(); syncSheet(); updatePill();
+  engine = set.engine = r.value; saveSet();
+  if (engine === 'ai' && lang === 'other') { lang = 'en'; if (book) store.set('lang:' + bookKey, lang); }
+  syncSheet(); updatePill();
   if (engine === 'ai') ensureAI();
   if (was) playCurrent();
 });
-$('aiVoice').onchange = e => { set.aiVoice = e.target.value; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
+$('aiVoice').onchange = e => { set.voice[lang] = e.target.value; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
+$('bookLang').onchange = e => {
+  lang = e.target.value; if (book) store.set('lang:' + bookKey, lang);
+  if (lang !== 'other' && engine === 'sys' && set.engine === 'ai') engine = 'ai';
+  if (lang === 'other') engine = 'sys';
+  syncSheet(); updatePill(); fillSysVoices();
+  if (engine === 'ai') ensureAI();
+  if (playing) go(pos.c, pos.i);
+};
 $('sysVoice').onchange = () => { set.sysVoice = sysVoice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
 $('gpu').onchange = e => {
   set.gpu = e.target.checked; saveSet();
-  if (worker) { worker.terminate(); worker = null; }
-  aiReadyP = null; aiState = 'off'; cache.clear(); pending.clear();
+  const E = ENGINES.kokoro;
+  if (E.worker) { E.worker.terminate(); E.worker = null; }
+  E.readyP = null; E.state = 'off'; cache.clear(); pending.clear();
   if (engine === 'ai') ensureAI();
 };
 $('testBtn').onclick = async () => {
-  const line = 'Hello. This is how I will sound reading your book.';
+  const line = lang === 'lt' ? 'Labas. Štai kaip skambės jūsų knyga.' : 'Hello. This is how I will sound reading your book.';
   if (engine === 'sys') { const u = new SpeechSynthesisUtterance(line); const v = sysVoice(); if (v) u.voice = v; u.rate = set.speed; speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
   pause(); aud.src = SILENT; aud.play().catch(() => {});
   try {
     await ensureAI();
-    const id = 'test:' + set.aiVoice + ':' + Date.now();
-    const p = new Promise((res, rej) => pending.set(id, { res, rej }));
-    worker.postMessage({ type: 'gen', id, text: line, voice: set.aiVoice, epoch });
-    aud.src = await p; audId = ''; aud.playbackRate = set.speed; aud.play();
+    aud.src = await request('test:' + Date.now(), line); audId = ''; aud.playbackRate = set.speed; aud.play();
   } catch (e) { aiUI('Test failed: ' + (e.message || e)); }
 };
 

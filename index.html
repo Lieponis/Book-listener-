@@ -154,8 +154,9 @@ select,.pill{min-height:44px;border:1px solid var(--line);border-radius:10px;bac
 <div class="sheet" id="sheet">
  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="vh">
   <h3 id="vh">Voice</h3>
-  <label><input type="radio" name="eng" value="ai"><div><b>Natural AI voice</b><span>Kokoro, an open voice model that runs on this device. Downloads about 90 MB once, then works offline. English only.</span></div></label>
+  <label><input type="radio" name="eng" value="ai"><div><b>Natural AI voice</b><span>Open voice models that run on this device: Kokoro for English (men's and women's voices), Ingutė for Lithuanian. Each downloads once (about 90 MB), then works offline.</span></div></label>
   <label><input type="radio" name="eng" value="sys"><div><b>Device voice</b><span>The voices built into your phone or computer. Instant, every language. Tip: on iPhone and Mac, download an "Enhanced" or "Premium" voice in Settings › Accessibility › Spoken Content.</span></div></label>
+  <div><b>Book language</b><select id="bookLang"><option value="en">English</option><option value="lt">Lietuvių</option><option value="other">Other (device voice)</option></select></div>
   <div id="aiOpts"><b>AI voice</b><select id="aiVoice"></select>
    <label id="gpuRow"><input type="checkbox" id="gpu"><div><b>Use graphics card</b><span>Faster on computers with a good GPU, but a larger 310 MB download.</span></div></label>
    <div class="meter"><i id="meter"></i></div><div class="small" id="aiState" style="margin:0">Not downloaded yet.</div>
