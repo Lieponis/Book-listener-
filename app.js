@@ -18,6 +18,7 @@ let book = null, bookKey = '', pos = { c: 0, i: 0 }, playing = false, token = 0,
 /* ---------- loading a book ---------- */
 async function openFile(file) {
   if (!file) return;
+  closeAllSheets();
   stop();
   $('dropMsg').className = 'small';
   $('dropMsg').textContent = 'Reading ' + file.name + '…';
@@ -41,6 +42,8 @@ async function openFile(file) {
     renderChapter();
     fillVoices();
     checkLangVoice();
+    store.set('last', bookKey);
+    saveToLibrary(file).catch(e => console.warn('library', e));
   } catch (e) {
     console.error(e);
     $('dropMsg').className = 'small err';
@@ -106,6 +109,7 @@ function step(d, natural = false) {
   if (i >= book.chapters[c].sents.length) {
     if (c + 1 >= book.chapters.length) { pause(); status('The end.'); return; }
     c++; i = 0;
+    if (natural && sleep?.chapter) { pos = { c, i }; renderChapter(); finishSleep(); return; }
   }
   go(c, i, natural);
 }
@@ -136,9 +140,10 @@ function playCurrent() {
   const ss = book.chapters[pos.c].sents, i = pos.i;
   if (!ss[i]) return step(1, true);
   let text = '', j = i;
-  const offs = [];
-  while (j < ss.length && ss[j].p === ss[i].p && (j === i || text.length + ss[j].t.length < 1500)) { offs.push(text.length); text += ss[j].t + ' '; j++; }
-  speak(text.trim(), tk, offs, i, j - 1);
+  const offs = [], vol = fadeLevel();
+  // while the sleep timer fades out, go sentence by sentence so the volume can step down
+  while (j < ss.length && ss[j].p === ss[i].p && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < 1500))) { offs.push(text.length); text += ss[j].t + ' '; j++; }
+  speak(text.trim(), tk, offs, i, j - 1, vol);
 }
 
 let voices = [];
@@ -161,19 +166,25 @@ function checkLangVoice() {
     status(`This device has no ${LANGS[lang] || lang} voice, so another voice will read it. See Voice for tips.`);
   }
 }
-function speak(text, tk, offs = [0], first = pos.i, last = pos.i) {
+function speak(text, tk, offs = [0], first = pos.i, last = pos.i, vol = 1) {
   if (!synth) { status('This browser has no built-in voices.'); return pause(); }
   const u = new SpeechSynthesisUtterance(text);
   const v = voice();
   if (v) { u.voice = v; u.lang = v.lang; }
   u.rate = set.speed;
+  u.volume = vol;
   // follow along sentence by sentence while the paragraph is read
   u.onboundary = e => {
     if (tk !== token) return;
     let k = 0; while (k + 1 < offs.length && offs[k + 1] <= e.charIndex) k++;
     if (first + k !== pos.i) { pos.i = first + k; highlight(); }
   };
-  u.onend = () => { if (tk === token && playing) { pos.i = last; step(1, true); } };
+  u.onend = () => {
+    if (tk !== token || !playing) return;
+    pos.i = last;
+    if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
+    step(1, true);
+  };
   u.onerror = e => { if (tk === token && playing && !/interrupted|canceled/.test(e.error)) { status('The voice stopped (' + e.error + '). Press play to try again.'); pause(); } };
   // iPhone needs the first speak() straight from the tap; after a cancel, give it a moment
   if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(() => { if (tk === token) synth.speak(u); }, 60); }
@@ -193,7 +204,7 @@ $('speed').onchange = e => {
   if (playing) go(pos.c, pos.i);
 };
 function openSheet() { fillVoices(); $('sheet').classList.add('open'); }
-function closeSheet() { $('sheet').classList.remove('open'); updatePill(); }
+function closeSheet() { closeAllSheets(); }
 $('voiceBtn').onclick = $('voicePill').onclick = openSheet;
 $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
@@ -225,7 +236,8 @@ $('bar').onclick = e => {
 };
 $('chapBtn').onclick = () => document.body.classList.toggle('rail-open');
 $('page').onclick = e => { if (!e.target.closest('.s')) document.body.classList.remove('rail-open'); };
-$('openBtn').onclick = $('pickBtn').onclick = () => $('file').click();
+$('pickBtn').onclick = $('libPick').onclick = () => $('file').click();
+$('openBtn').onclick = async () => { const n = await renderLibrary(); if (n) openSheetEl('libSheet'); else $('file').click(); };
 $('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.remove('over'); });
@@ -248,4 +260,87 @@ if ('mediaSession' in navigator) {
 // Opened from "Open with" on an installed app
 if ('launchQueue' in window) launchQueue.setConsumer(async p => { if (p.files?.[0]) openFile(await p.files[0].getFile()); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' && location.hostname.endsWith('github.io')) navigator.serviceWorker.register('sw.js').catch(() => {});
+/* ---------- library: books kept on this device, so the last one reopens ---------- */
+let dbP = null;
+const db = () => dbP ||= new Promise((res, rej) => {
+  const r = indexedDB.open('book-listener', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('books', { keyPath: 'key' });
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('books', mode); const q = fn(t.objectStore('books')); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); };
+const libAll = () => tx('readonly', st => st.getAll()).then(a => (a || []).sort((x, y) => y.at - x.at));
+async function saveToLibrary(file) {
+  navigator.storage?.persist?.().catch(() => {});
+  await tx('readwrite', st => st.put({ key: bookKey, name: file.name, type: file.type, blob: file, title: book.title, chapters: book.chapters.length, at: Date.now() }));
+  const all = await libAll();
+  for (const old of all.slice(8)) await tx('readwrite', st => st.delete(old.key));
+}
+const ago = t => { const d = Math.round((Date.now() - t) / 864e5); return d < 1 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
+async function renderLibrary() {
+  let all = [];
+  try { all = await libAll(); } catch {}
+  const row = r => { const p = store.get(r.key, null); return `<div class="lib-row"><button class="lib-open" data-k="${esc(r.key)}"><b>${esc(r.title || r.name)}</b><small>${p ? `Chapter ${p.c + 1}${r.chapters ? ' of ' + r.chapters : ''} · ` : ''}${ago(r.at)}</small></button><button class="lib-del" data-k="${esc(r.key)}" aria-label="Remove ${esc(r.title || r.name)} from this device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`; };
+  const html = all.map(row).join('');
+  $('libList').innerHTML = html; $('recent').innerHTML = all.length ? '<h3>Continue listening</h3>' + html : '';
+  return all.length;
+}
+async function openFromLibrary(key) {
+  const r = await tx('readonly', st => st.get(key));
+  if (r) await openFile(new File([r.blob], r.name, { type: r.type }));
+}
+for (const id of ['libList', 'recent']) $(id).onclick = async e => {
+  const o = e.target.closest('.lib-open'), d = e.target.closest('.lib-del');
+  if (o) openFromLibrary(o.dataset.k);
+  if (d) { await tx('readwrite', st => st.delete(d.dataset.k)); if (store.get('last') === d.dataset.k) store.set('last', null); renderLibrary(); }
+};
+
+/* ---------- sheets ---------- */
+function openSheetEl(id) { $(id).classList.add('open'); }
+function closeAllSheets() { document.querySelectorAll('.sheet.open').forEach(x => x.classList.remove('open')); updatePill(); }
+document.querySelectorAll('.sheet').forEach(x => x.addEventListener('click', e => { if (e.target === x || e.target.closest('.close-sheet')) closeAllSheets(); }));
+
+/* ---------- sleep timer: counts down while playing, fades the last 30 seconds ---------- */
+const FADE = 30000;
+let sleep = null, lastTick = Date.now();
+function fadeLevel() {
+  if (!sleep) return 1;
+  if (sleep.chapter) { const left = book.chapters[pos.c].sents.length - pos.i; return left <= 5 ? Math.max(0.2, left / 6) : 1; }
+  return sleep.left <= FADE ? Math.max(0.15, sleep.left / FADE) : 1;
+}
+function setSleep(v) {
+  sleep = v === 'off' ? null : v === 'chapter' ? { chapter: true } : { left: v * 60000 };
+  updateSleep(); closeAllSheets();
+  status(sleep ? (sleep.chapter ? 'Sleep timer: stops at the end of this chapter.' : `Sleep timer: ${v} min.`) : '');
+}
+function finishSleep() {
+  pause(); sleep = null; updateSleep();
+  status('Sleep timer finished. Your place is saved.');
+}
+function updateSleep() {
+  const b = $('sleepBtn');
+  b.classList.toggle('on', !!sleep);
+  const t = !sleep ? '' : sleep.chapter ? 'Ch. end' : `${Math.floor(sleep.left / 60000)}:${String(Math.floor(sleep.left / 1000) % 60).padStart(2, '0')}`;
+  $('sleepTxt').textContent = t;
+  document.querySelectorAll('#sleepOpts button').forEach(x => x.classList.toggle('on', sleep ? (sleep.chapter ? x.dataset.v === 'chapter' : false) : x.dataset.v === 'off'));
+}
+setInterval(() => {
+  const now = Date.now(), dt = now - lastTick; lastTick = now;
+  if (!sleep || sleep.chapter || !playing) return;
+  const before = sleep.left;
+  sleep.left -= dt;
+  updateSleep();
+  if (before > FADE && sleep.left <= FADE) go(pos.c, pos.i, false);   // restart this sentence in fade mode
+  if (sleep.left <= -10000) finishSleep();                            // safety: never run on past the timer
+}, 1000);
+$('sleepBtn').onclick = () => { updateSleep(); openSheetEl('sleepSheet'); };
+$('sleepOpts').onclick = e => { const b = e.target.closest('button'); if (b) setSleep(b.dataset.v === 'off' || b.dataset.v === 'chapter' ? b.dataset.v : +b.dataset.v); };
+
+/* ---------- start: reopen the last book where you left off ---------- */
+(async () => {
+  renderLibrary();
+  const last = store.get('last', null);
+  if (!last) return;
+  $('dropMsg').textContent = 'Opening your last book…';
+  try { await openFromLibrary(last); } catch { $('dropMsg').textContent = 'Your book never leaves this device. Works offline after the first visit.'; }
+})();
 fillVoices();
