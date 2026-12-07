@@ -414,8 +414,22 @@ async function showAudioState() {
   const ready = have.filter(c => c >= pos.c).length;
   $('audState').textContent = !book ? '' : have.length
     ? `Audio ready for ${have.length} of ${n} chapters${ready ? ` (${ready} from here on)` : ''}.` : 'No audio made for this book yet.';
-  $('playSaved').hidden = !have.includes(pos.c);
+  const saved = have.includes(pos.c), waiting = store.get('amWait', false);
+  const m = $('lockMain');
+  m.textContent = waiting ? 'Add the audio the shortcut made' : saved ? '▶ Play with the screen locked' : 'Make audio of the book';
+  m.onclick = waiting ? () => $('audFile').click() : saved ? () => playChapterAudio(pos.c, pos.i) : () => runShortcut(true);
+  $('mkAudio').textContent = saved ? 'Remake from here' : 'Only this chapter';
+  $('mkAudio').onclick = saved ? () => runShortcut(true) : () => runShortcut(false);
+  const scReady = !!store.get('scOk', false);
+  $('howto').open = !scReady; $('howto').hidden = false;
+  if (SHORTCUT_URL) { $('scGet').hidden = false; $('scLink').href = SHORTCUT_URL; $('scSteps').hidden = true; }
 }
+// iCloud link to the ready-made shortcut. Empty until one is shared; then the sheet offers a one-tap install.
+const SHORTCUT_URL = '';
+// Coming back from Shortcuts: show the sheet with the one button that adds the new audio.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && book && store.get('amWait', false)) { showAudioState(); openSheetEl('lockSheet'); $('lockMsg').textContent = 'Welcome back. Tap the button and choose the new files (tap Select, then pick them all).'; }
+});
 async function runShortcut(whole) {
   if (!book) return;
   const last = whole ? book.chapters.length - 1 : pos.c;
@@ -424,14 +438,11 @@ async function runShortcut(whole) {
   store.set('amFrom', { key: bookKey, c: pos.c, i: pos.i, n: parts.length });
   try { await navigator.clipboard.writeText(parts.join(SEP)); }
   catch { $('lockMsg').textContent = "Couldn't copy the text. Try again."; return; }
-  $('lockMsg').textContent = (whole ? `${parts.length} chapters copied. The shortcut makes one file per chapter; a long book can take a while, so keep Shortcuts open.` : 'Chapter copied.')
-    + ' When it finishes, come back and tap step 2.';
+  store.set('amWait', true);
+  $('lockMsg').textContent = whole && parts.length > 1 ? `Making ${parts.length} chapters. A long book takes a while: keep Shortcuts open, then come back here.` : 'Making the chapter. Come back here when Shortcuts is done.';
   location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Book Listener') + '&input=clipboard';
 }
-$('mkAudio').onclick = () => runShortcut(false);
-$('mkBook').onclick = () => runShortcut(true);
 $('playAudio').onclick = () => $('audFile').click();
-$('playSaved').onclick = () => playChapterAudio(pos.c, pos.i);
 $('audFile').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length || !book) return;
@@ -446,6 +457,7 @@ $('audFile').onchange = async e => {
     catch { $('lockMsg').textContent = 'Not enough space to keep all the audio. Playing what fits.'; break; }
   }
   navigator.storage?.persist?.().catch(() => {});
+  store.set('amWait', false); store.set('scOk', true); $('lockMsg').textContent = '';
   playChapterAudio(c0, i0);
 };
 async function playChapterAudio(c, i) {
