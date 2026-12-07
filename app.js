@@ -128,7 +128,17 @@ function play() {
 function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); }
 function stop() { pause(); }
 function halt() { token++; synth?.cancel(); }
+// Keep the screen awake while reading: iPhone stops built-in voices when the app goes to the background.
+let wake = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wake && 'wakeLock' in navigator) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); }
+    if (!on && wake) { await wake.release(); wake = null; }
+  } catch { wake = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && playing) keepAwake(true); });
 function setPlayIcon() {
+  keepAwake(playing);
   $('playIco').innerHTML = playing ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
   $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
