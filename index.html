@@ -123,7 +123,7 @@ select,.pill{min-height:44px;border:1px solid var(--line);border-radius:10px;bac
    <g fill="none" stroke="#ff6a45" stroke-width="5" stroke-linecap="round"><path d="M226 30q10-10 0-20"/><path d="M244 36q20-18 0-38"/><path d="M262 42q30-26 0-56"/></g>
   </svg>
   <h2>Drop a book here and listen</h2>
-  <p>EPUB or PDF. It splits the book into chapters and reads it to you in a natural voice that runs on this device.</p>
+  <p>EPUB or PDF. It splits the book into chapters and reads it to you with your device's own voice, in English or Lithuanian.</p>
   <button class="big" id="pickBtn">Choose a book</button>
   <p class="small" id="dropMsg">Your book never leaves this device. Works offline after the first visit.</p>
  </div>
@@ -154,19 +154,14 @@ select,.pill{min-height:44px;border:1px solid var(--line);border-radius:10px;bac
 <div class="sheet" id="sheet">
  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="vh">
   <h3 id="vh">Voice</h3>
-  <label><input type="radio" name="eng" value="ai"><div><b>Natural AI voice</b><span>Open voice models that run on this device: Kokoro for English (men's and women's voices), Ingutė for Lithuanian. Each downloads once (about 90 MB), then works offline.</span></div></label>
-  <label><input type="radio" name="eng" value="sys"><div><b>Device voice</b><span>The voices built into your phone or computer. Instant, every language. Tip: on iPhone and Mac, download an "Enhanced" or "Premium" voice in Settings › Accessibility › Spoken Content.</span></div></label>
-  <div><b>Book language</b><select id="bookLang"><option value="en">English</option><option value="lt">Lietuvių</option><option value="other">Other (device voice)</option></select></div>
-  <div id="aiOpts"><b>AI voice</b><select id="aiVoice"></select>
-   <label id="gpuRow"><input type="checkbox" id="gpu"><div><b>Use graphics card</b><span>Faster on computers with a good GPU, but a larger 310 MB download.</span></div></label>
-   <div class="meter"><i id="meter"></i></div><div class="small" id="aiState" style="margin:0">Not downloaded yet.</div>
-  </div>
-  <div id="sysOpts"><b>Device voice</b><select id="sysVoice"></select></div>
+  <p class="small" style="margin:4px 0 12px">Uses the voices built into your phone or computer: instant, offline and easy on the battery.</p>
+  <div><b>Book language</b><select id="bookLang"><option value="en">English</option><option value="lt">Lietuvių</option></select></div>
+  <div><b>Voice</b><select id="sysVoice"></select></div>
+  <p class="small" style="margin:10px 0 0">For a more natural sound on iPhone, download an "Enhanced" or "Premium" voice: Settings › Accessibility › Spoken Content (or Read &amp; Speak) › Voices, then pick it here. On a Mac it's in System Settings › Accessibility › Spoken Content. On Windows, Microsoft Edge offers the most natural voices.</p>
   <div class="row"><button class="pill" id="testBtn">Test voice</button><button class="big" id="doneBtn">Done</button></div>
  </div>
 </div>
 
-<audio id="aud" preload="auto"></audio><audio id="aud2" preload="auto"></audio>
 
 <script src="lib/jszip.min.js"></script>
 <script type="module" src="app.js"></script>
