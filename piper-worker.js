@@ -50,7 +50,7 @@ async function load() {
     dictBytes = dict; dataPkg = data.buffer; wasmBinary = wasm.buffer;
     session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
     // check the stress dictionary works with this phonemizer; fall back to the built-in one if not
-    if (dictBytes) { const t = await phonemize('Labas rytas.'); if (!t || !t.length) dictBytes = null; }
+    if (dictBytes) { try { const t = await phonemize('Labas rytas.'); if (!t?.phonemes?.length) dictBytes = null; } catch { dictBytes = null; } }
     self.postMessage({ type: 'ready', device: 'wasm', dict: !!dictBytes });
   } catch (err) {
     self.postMessage({ type: 'error', message: String(err?.message || err) });
