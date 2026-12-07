@@ -114,9 +114,13 @@ function step(d, natural = false) {
   }
   go(c, i, natural);
 }
-function chapter(d) {
-  if (am) exitAudio();
+async function chapter(d) {
   const c = pos.c + d;
+  if (am) {
+    if (d < 0 && audio.currentTime > 5) { audio.currentTime = 0; return; }
+    if (c >= 0 && c < book.chapters.length && await playChapterAudio(c, 0)) return;
+    exitAudio();
+  }
   if (d < 0 && pos.i > 2) return go(pos.c, 0);
   if (c >= 0 && c < book.chapters.length) go(c, 0);
 }
@@ -283,17 +287,21 @@ if ('serviceWorker' in navigator && location.protocol === 'https:' && location.h
 /* ---------- library: books kept on this device, so the last one reopens ---------- */
 let dbP = null;
 const db = () => dbP ||= new Promise((res, rej) => {
-  const r = indexedDB.open('book-listener', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('books', { keyPath: 'key' });
+  const r = indexedDB.open('book-listener', 2);
+  r.onupgradeneeded = () => {
+    const d = r.result;
+    if (!d.objectStoreNames.contains('books')) d.createObjectStore('books', { keyPath: 'key' });
+    if (!d.objectStoreNames.contains('audio')) d.createObjectStore('audio', { keyPath: 'id' });
+  };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
-const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('books', mode); const q = fn(t.objectStore('books')); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); };
+const tx = async (mode, fn, name = 'books') => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(name, mode); const q = fn(t.objectStore(name)); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); };
 const libAll = () => tx('readonly', st => st.getAll()).then(a => (a || []).sort((x, y) => y.at - x.at));
 async function saveToLibrary(file) {
   navigator.storage?.persist?.().catch(() => {});
   await tx('readwrite', st => st.put({ key: bookKey, name: file.name, type: file.type, blob: file, title: book.title, chapters: book.chapters.length, at: Date.now() }));
   const all = await libAll();
-  for (const old of all.slice(8)) await tx('readwrite', st => st.delete(old.key));
+  for (const old of all.slice(8)) { await tx('readwrite', st => st.delete(old.key)); await dropAudio(old.key); }
 }
 const ago = t => { const d = Math.round((Date.now() - t) / 864e5); return d < 1 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
 async function renderLibrary() {
@@ -311,7 +319,7 @@ async function openFromLibrary(key) {
 for (const id of ['libList', 'recent']) $(id).onclick = async e => {
   const o = e.target.closest('.lib-open'), d = e.target.closest('.lib-del');
   if (o) openFromLibrary(o.dataset.k);
-  if (d) { await tx('readwrite', st => st.delete(d.dataset.k)); if (store.get('last') === d.dataset.k) store.set('last', null); renderLibrary(); }
+  if (d) { await tx('readwrite', st => st.delete(d.dataset.k)); await dropAudio(d.dataset.k); if (store.get('last') === d.dataset.k) store.set('last', null); renderLibrary(); }
 };
 
 /* ---------- sheets ---------- */
@@ -329,7 +337,6 @@ function fadeLevel() {
 }
 function setSleep(v) {
   sleep = v === 'off' ? null : v === 'chapter' ? { chapter: true } : { left: v * 60000 };
-  if (am && sleep && !sleep.chapter) am.stopAt = audio.currentTime + v * 60 * set.speed;
   updateSleep(); closeAllSheets();
   status(sleep ? (sleep.chapter ? 'Sleep timer: stops at the end of this chapter.' : `Sleep timer: ${fmtMin(v)}.`) : '');
 }
@@ -395,27 +402,66 @@ function textFrom(c, i) {
   ss.forEach((x, k) => { offs.push(text.length); text += x.t + (ss[k + 1] && ss[k + 1].p !== x.p ? '\n\n' : ' '); });
   return { text: text.trim(), offs, total: text.length || 1 };
 }
-$('mkAudio').onclick = async () => {
+// Chapter audio is kept on this device per book, so a whole book made once plays chapter after chapter.
+const SEP = '\n@@@\n';
+const audId = (key, c) => key + '|' + c;
+const audRange = key => IDBKeyRange.bound(key + '|', key + '|￿');
+const getAud = (key, c) => tx('readonly', st => st.get(audId(key, c)), 'audio').catch(() => null);
+const dropAudio = key => tx('readwrite', st => st.delete(audRange(key)), 'audio').catch(() => {});
+async function audioChapters() { try { return (await tx('readonly', st => st.getAllKeys(audRange(bookKey)), 'audio') || []).map(k => +k.split('|').pop()); } catch { return []; } }
+async function showAudioState() {
+  const have = await audioChapters(), n = book ? book.chapters.length : 0;
+  const ready = have.filter(c => c >= pos.c).length;
+  $('audState').textContent = !book ? '' : have.length
+    ? `Audio ready for ${have.length} of ${n} chapters${ready ? ` (${ready} from here on)` : ''}.` : 'No audio made for this book yet.';
+  $('playSaved').hidden = !have.includes(pos.c);
+}
+async function runShortcut(whole) {
   if (!book) return;
-  const { text } = textFrom(pos.c, pos.i);
-  store.set('amFrom', { key: bookKey, c: pos.c, i: pos.i });
-  try { await navigator.clipboard.writeText(text); }
-  catch { $('lockMsg').textContent = "Couldn't copy the chapter. Try again."; return; }
-  $('lockMsg').textContent = 'Chapter copied. Running your "Book Listener" shortcut… When it finishes, come back here and tap step 2.';
+  const last = whole ? book.chapters.length - 1 : pos.c;
+  const parts = [];
+  for (let c = pos.c; c <= last; c++) parts.push(textFrom(c, c === pos.c ? pos.i : 0).text || '.');
+  store.set('amFrom', { key: bookKey, c: pos.c, i: pos.i, n: parts.length });
+  try { await navigator.clipboard.writeText(parts.join(SEP)); }
+  catch { $('lockMsg').textContent = "Couldn't copy the text. Try again."; return; }
+  $('lockMsg').textContent = (whole ? `${parts.length} chapters copied. The shortcut makes one file per chapter; a long book can take a while, so keep Shortcuts open.` : 'Chapter copied.')
+    + ' When it finishes, come back and tap step 2.';
   location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Book Listener') + '&input=clipboard';
-};
+}
+$('mkAudio').onclick = () => runShortcut(false);
+$('mkBook').onclick = () => runShortcut(true);
 $('playAudio').onclick = () => $('audFile').click();
-$('audFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) startAudio(f); };
-function startAudio(f) {
-  const from = store.get('amFrom', null);
-  const c = from && from.key === bookKey ? from.c : pos.c, i = from && from.key === bookKey ? from.i : pos.i;
+$('playSaved').onclick = () => playChapterAudio(pos.c, pos.i);
+$('audFile').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length || !book) return;
+  // The shortcut names the files 1, 2, 3…: sort by that number.
+  const num = f => { const m = f.name.match(/(\d+)(?!.*\d)/); return m ? +m[1] : 0; };
+  files.sort((a, b) => num(a) - num(b) || a.lastModified - b.lastModified);
+  const from = store.get('amFrom', null), ok = from && from.key === bookKey;
+  const c0 = ok ? from.c : pos.c, i0 = ok ? from.i : pos.i;
+  $('lockMsg').textContent = 'Saving audio on this device…';
+  for (let k = 0; k < files.length && c0 + k < book.chapters.length; k++) {
+    try { await tx('readwrite', st => st.put({ id: audId(bookKey, c0 + k), i: k ? 0 : i0, blob: files[k] }), 'audio'); }
+    catch { $('lockMsg').textContent = 'Not enough space to keep all the audio. Playing what fits.'; break; }
+  }
+  navigator.storage?.persist?.().catch(() => {});
+  playChapterAudio(c0, i0);
+};
+async function playChapterAudio(c, i) {
+  const r = await getAud(bookKey, c);
+  if (!r) return false;
+  startAudio(r.blob, c, Math.max(i ?? 0, r.i || 0));
+  return true;
+}
+function startAudio(blob, c, i) {
   halt();
-  am = { c, i0: i, ...textFrom(c, i), stopAt: null };
-  if (c !== pos.c) { pos = { c, i }; renderChapter(); } else { pos.i = i; highlight(); }
+  i = i || 0;
+  am = { c, i0: i, ...textFrom(c, i) };
+  if (c !== pos.c) { pos = { c, i: am.i0 }; renderChapter(); } else { pos.i = am.i0; highlight(); }
   if (audio.src) URL.revokeObjectURL(audio.src);
-  audio.src = URL.createObjectURL(f);
+  audio.src = URL.createObjectURL(blob);
   audio.playbackRate = set.speed;
-  if (sleep && !sleep.chapter) am.stopAt = sleep.left / 1000 * set.speed;
   closeAllSheets();
   status('Playing chapter audio. You can lock the screen now.');
   play();
@@ -426,18 +472,22 @@ audio.ontimeupdate = () => {
   const ch = am.total * audio.currentTime / audio.duration;
   let k = 0; while (k + 1 < am.offs.length && am.offs[k + 1] <= ch) k++;
   if (am.i0 + k !== pos.i) { pos.i = am.i0 + k; highlight(); }
-  if (sleep && !sleep.chapter && am.stopAt != null) {
-    sleep.left = (am.stopAt - audio.currentTime) / set.speed * 1000; updateSleep();
-    if (sleep.left <= 0) finishSleep();
+  if (sleep && !sleep.chapter) {
+    sleep.left -= Math.max(0, (audio.currentTime - (am.lastT ?? audio.currentTime))) / set.speed * 1000; updateSleep();
+    if (sleep.left <= 0) { finishSleep(); }
   }
+  am.lastT = audio.currentTime;
 };
-audio.onended = () => {
+audio.onseeking = () => { if (am) am.lastT = null; };
+audio.onended = async () => {
   if (!am) return;
+  const next = am.c + 1;
+  if (sleep?.chapter) { am = null; playing = false; setPlayIcon(); sleep = null; updateSleep(); if (next < book.chapters.length) { pos = { c: next, i: 0 }; renderChapter(); } return; }
+  if (next < book.chapters.length && await playChapterAudio(next, 0)) return;   // keeps going while locked
   am = null; playing = false; setPlayIcon();
-  if (sleep?.chapter) { sleep = null; updateSleep(); }
-  if (pos.c + 1 < book.chapters.length) { pos = { c: pos.c + 1, i: 0 }; renderChapter(); }
-  status('Chapter audio finished. Make audio for the next chapter to keep listening.');
+  if (next < book.chapters.length) { pos = { c: next, i: 0 }; renderChapter(); }
+  status(next < book.chapters.length ? 'No audio for the next chapter yet. Make it with the lock button.' : 'The end of the book.');
 };
-$('lockBtn').onclick = () => openSheetEl('lockSheet');
+$('lockBtn').onclick = () => { showAudioState().catch(() => {}); openSheetEl('lockSheet'); };
 
 fillVoices();

@@ -233,27 +233,33 @@ select,.pill{height:40px;border:1px solid var(--rim);border-radius:999px;backgro
 <div class="sheet" id="lockSheet">
  <div class="panel glass" role="dialog" aria-modal="true" aria-labelledby="kh">
   <h3 id="kh">Listen with the screen locked</h3>
-  <p class="small" style="margin:4px 0 8px">iPhone pauses built-in voices when you leave the app, but keeps audio files playing. So the reader turns the chapter into an audio file first, with any voice on your phone, Premium voices included.</p>
+  <p class="small" style="margin:4px 0 8px">iPhone pauses built-in voices when you leave the app, but keeps audio files playing. So the reader turns the book into audio files first, with any voice on your phone, Premium voices included. They stay on this device and play chapter after chapter.</p>
+  <p class="small" id="audState" style="margin:0 0 8px;font-weight:600"></p>
   <div class="steps">
-   <button class="big" id="mkAudio">1 · Make audio of this chapter</button>
-   <button class="big alt" id="playAudio">2 · Play the chapter audio</button>
+   <button class="big" id="playSaved" hidden>▶ Play saved audio from here</button>
+   <button class="big" id="mkBook">1 · Make audio of the whole book</button>
+   <button class="big alt" id="mkAudio">1 · Only this chapter</button>
+   <button class="big alt" id="playAudio">2 · Pick the audio files</button>
   </div>
   <p class="small" id="lockMsg" style="margin:8px 0 0"></p>
   <details class="howto"><summary>One-time setup: create the "Book Listener" shortcut</summary>
    <ol>
     <li>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Book Listener</b> (exactly).</li>
-    <li>Add the action <b>Get Clipboard</b>.</li>
-    <li>Add <b>Make Spoken Audio from Text</b>. Tap its arrow to pick your Premium voice (for example Ava), the language and the speed.</li>
-    <li>Add <b>Save File</b>. Turn off "Ask Where to Save" and choose a folder such as <b>Shortcuts</b> in iCloud Drive.</li>
+    <li>Add <b>Get Clipboard</b>.</li>
+    <li>Add <b>Split Text</b>: split <i>Clipboard</i> by <b>Custom</b>, and type <b>@@@</b>.</li>
+    <li>Add <b>Repeat with Each</b> (item in <i>Split Text</i>). Put the next three actions inside it:</li>
+    <li><b>Make Spoken Audio from Text</b> with <i>Repeat Item</i>. Tap its arrow to pick your Premium voice (for example Ava) and the speed.</li>
+    <li><b>Set Name</b> of <i>Spoken Audio</i> to <i>Repeat Index</i> (tap the field and choose that variable).</li>
+    <li><b>Save File</b>: turn off "Ask Where to Save", choose a folder such as <b>Shortcuts</b> in iCloud Drive, and turn on "Overwrite If File Exists".</li>
    </ol>
-   <p>Then: tap step 1 here, wait for the shortcut to finish, switch back, tap step 2 and pick the newest file in that folder.</p>
+   <p>Then tap step 1 here and wait for the shortcut to finish. Switch back, tap step 2, tap <b>Select</b> in the file picker and pick the files 1, 2, 3… it just made.</p>
   </details>
   <div class="row"><button class="pill close-sheet">Close</button></div>
  </div>
 </div>
 
 <audio id="chapAudio" preload="auto" playsinline></audio>
-<input type="file" id="audFile" accept="audio/*,.m4a,.aiff,.aif,.wav,.mp3" hidden>
+<input type="file" id="audFile" accept="audio/*,.m4a,.aiff,.aif,.wav,.mp3" multiple hidden>
 <script src="lib/jszip.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>
