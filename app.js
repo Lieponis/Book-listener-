@@ -103,6 +103,7 @@ function go(c, i, natural = false) {
   if (playing) playCurrent();
 }
 function step(d, natural = false) {
+  if (am && !natural) { audio.currentTime = Math.max(0, audio.currentTime + d * 15); return; }
   let { c, i } = pos;
   i += d;
   if (i < 0) { if (c === 0) i = 0; else { c--; i = book.chapters[c].sents.length - 1; } }
@@ -114,6 +115,7 @@ function step(d, natural = false) {
   go(c, i, natural);
 }
 function chapter(d) {
+  if (am) exitAudio();
   const c = pos.c + d;
   if (d < 0 && pos.i > 2) return go(pos.c, 0);
   if (c >= 0 && c < book.chapters.length) go(c, 0);
@@ -123,9 +125,10 @@ function chapter(d) {
 function play() {
   if (!book) return;
   playing = true; setPlayIcon();
+  if (am) { audio.play().catch(e => { status('Could not play the audio: ' + e.message); playing = false; setPlayIcon(); }); return; }
   playCurrent();
 }
-function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); }
+function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); if (am) audio.pause(); }
 function stop() { pause(); }
 function halt() { token++; synth?.cancel(); }
 // Keep the screen awake while reading: iPhone stops built-in voices when the app goes to the background.
@@ -211,7 +214,8 @@ $('speed').value = String(set.speed);
 $('speed').onchange = e => {
   set.speed = +e.target.value; saveSet();
   if (book) { renderRail(); highlight(false); document.querySelectorAll('#chaps button')[pos.c]?.classList.add('on'); }
-  if (playing) go(pos.c, pos.i);
+  if (am) audio.playbackRate = set.speed;
+  else if (playing) go(pos.c, pos.i);
 };
 function openSheet() { fillVoices(); $('sheet').classList.add('open'); }
 function closeSheet() { closeAllSheets(); }
@@ -238,7 +242,13 @@ $('fwd').onclick = () => book && step(1);
 $('prevCh').onclick = () => book && chapter(-1);
 $('nextCh').onclick = () => book && chapter(1);
 $('chaps').onclick = e => { const b = e.target.closest('button'); if (b) { go(+b.dataset.c, 0); document.body.classList.remove('rail-open'); } };
-$('text').onclick = e => { const s = e.target.closest('.s'); if (s) { go(pos.c, +s.dataset.i); if (!playing) play(); } };
+$('text').onclick = e => {
+  const s = e.target.closest('.s'); if (!s) return;
+  const k = +s.dataset.i - (am?.i0 ?? 0);
+  if (am && k >= 0 && audio.duration) { audio.currentTime = am.offs[k] / am.total * audio.duration; if (!playing) play(); return; }
+  if (am) exitAudio();
+  go(pos.c, +s.dataset.i); if (!playing) play();
+};
 $('bar').onclick = e => {
   const r = $('bar').getBoundingClientRect(), f = (e.clientX - r.left) / r.width, ch = book.chapters[pos.c];
   let acc = 0, k = 0; while (k < ch.sents.length - 1 && acc + ch.sents[k].t.length < f * ch.chars) acc += ch.sents[k++].t.length;
@@ -319,6 +329,7 @@ function fadeLevel() {
 }
 function setSleep(v) {
   sleep = v === 'off' ? null : v === 'chapter' ? { chapter: true } : { left: v * 60000 };
+  if (am && sleep && !sleep.chapter) am.stopAt = audio.currentTime + v * 60 * set.speed;
   updateSleep(); closeAllSheets();
   status(sleep ? (sleep.chapter ? 'Sleep timer: stops at the end of this chapter.' : `Sleep timer: ${fmtMin(v)}.`) : '');
 }
@@ -336,7 +347,7 @@ function updateSleep() {
 }
 setInterval(() => {
   const now = Date.now(), dt = now - lastTick; lastTick = now;
-  if (!sleep || sleep.chapter || !playing) return;
+  if (!sleep || sleep.chapter || !playing || am) return;
   const before = sleep.left;
   sleep.left -= dt;
   updateSleep();
@@ -372,4 +383,61 @@ $('sleepOpts').onclick = e => {
   $('dropMsg').textContent = 'Opening your last book…';
   try { await openFromLibrary(last); } catch { $('dropMsg').textContent = 'Your book never leaves this device. Works offline after the first visit.'; }
 })();
+/* ---------- lock-screen listening ----------
+   iPhone pauses built-in voices when a web app leaves the screen, but keeps real audio playing.
+   An iPhone Shortcut ("Make Spoken Audio from Text") turns the chapter into an audio file with
+   any voice on the phone, Premium voices included; the reader then plays that file. */
+const audio = $('chapAudio');
+let am = null;
+function textFrom(c, i) {
+  const ss = book.chapters[c].sents.slice(i), offs = [];
+  let text = '';
+  ss.forEach((x, k) => { offs.push(text.length); text += x.t + (ss[k + 1] && ss[k + 1].p !== x.p ? '\n\n' : ' '); });
+  return { text: text.trim(), offs, total: text.length || 1 };
+}
+$('mkAudio').onclick = async () => {
+  if (!book) return;
+  const { text } = textFrom(pos.c, pos.i);
+  store.set('amFrom', { key: bookKey, c: pos.c, i: pos.i });
+  try { await navigator.clipboard.writeText(text); }
+  catch { $('lockMsg').textContent = "Couldn't copy the chapter. Try again."; return; }
+  $('lockMsg').textContent = 'Chapter copied. Running your "Book Listener" shortcut… When it finishes, come back here and tap step 2.';
+  location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Book Listener') + '&input=clipboard';
+};
+$('playAudio').onclick = () => $('audFile').click();
+$('audFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) startAudio(f); };
+function startAudio(f) {
+  const from = store.get('amFrom', null);
+  const c = from && from.key === bookKey ? from.c : pos.c, i = from && from.key === bookKey ? from.i : pos.i;
+  halt();
+  am = { c, i0: i, ...textFrom(c, i), stopAt: null };
+  if (c !== pos.c) { pos = { c, i }; renderChapter(); } else { pos.i = i; highlight(); }
+  if (audio.src) URL.revokeObjectURL(audio.src);
+  audio.src = URL.createObjectURL(f);
+  audio.playbackRate = set.speed;
+  if (sleep && !sleep.chapter) am.stopAt = sleep.left / 1000 * set.speed;
+  closeAllSheets();
+  status('Playing chapter audio. You can lock the screen now.');
+  play();
+}
+function exitAudio() { if (!am) return; audio.pause(); am = null; status(''); }
+audio.ontimeupdate = () => {
+  if (!am || !audio.duration) return;
+  const ch = am.total * audio.currentTime / audio.duration;
+  let k = 0; while (k + 1 < am.offs.length && am.offs[k + 1] <= ch) k++;
+  if (am.i0 + k !== pos.i) { pos.i = am.i0 + k; highlight(); }
+  if (sleep && !sleep.chapter && am.stopAt != null) {
+    sleep.left = (am.stopAt - audio.currentTime) / set.speed * 1000; updateSleep();
+    if (sleep.left <= 0) finishSleep();
+  }
+};
+audio.onended = () => {
+  if (!am) return;
+  am = null; playing = false; setPlayIcon();
+  if (sleep?.chapter) { sleep = null; updateSleep(); }
+  if (pos.c + 1 < book.chapters.length) { pos = { c: pos.c + 1, i: 0 }; renderChapter(); }
+  status('Chapter audio finished. Make audio for the next chapter to keep listening.');
+};
+$('lockBtn').onclick = () => openSheetEl('lockSheet');
+
 fillVoices();
