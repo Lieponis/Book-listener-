@@ -24,7 +24,15 @@
 --blob1:light-dark(#bfeceb,#0c3a3c);--blob2:light-dark(#d6ecf8,#14304a);--blob3:light-dark(#d2f2e4,#0e3b30)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;margin:0}
+html,body{height:100%;height:100dvh;margin:0}
+html{background:var(--bg)}
+/* Installed on iPhone: make the app window reach the very bottom of the screen.
+   iOS gives a home-screen app a short window while the page is shorter than the screen,
+   leaving an empty band at the bottom (github.com/LivingSparks10/ios-pwa-status-bar-gap, MIT). */
+@media (display-mode:standalone),(display-mode:fullscreen){
+ html{min-height:min(100lvh,calc(100% + env(safe-area-inset-top)))}
+ html,body{height:100vh}
+}
 body{background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-font-smoothing:antialiased}
 /* soft colour fields for the glass to catch */
 body::before{content:"";position:fixed;inset:-20%;z-index:-1;background:
