@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Book Listener</title>
+<meta name="theme-color" content="#0e4f5c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=Figtree:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm, bedside, a book being read to you
+   IDEA: an open paperback with a reading lamp on the line being spoken
+   PICTURE: the page itself, the spoken sentence lit; empty state shows an open book giving off sound
+   COLOUR and TYPE: deep lagoon teal, white page, coral lamp; Literata for reading, Figtree for controls
+   LAYOUT: chapters rail | page | player dock pinned to the bottom */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1517);--ink:light-dark(#15191b,#e7ecec);--mut:light-dark(#5d686c,#93a2a6);
+--sea:light-dark(#0e4f5c,#0b3a44);--sea2:light-dark(#e6f1f3,#152328);--coral:#ff6a45;--lamp:light-dark(#ffe1d6,#4a2a20);--line:light-dark(#dfe7e9,#243337)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.top{display:flex;align-items:center;gap:12px;padding:10px max(4vw,14px);padding-top:max(10px,env(safe-area-inset-top));background:var(--sea);color:#fff}
+.top h1{font-size:18px;font-weight:800;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top h1 span{font-weight:500;opacity:.75}
+.tb{min-height:44px;min-width:44px;border:0;border-radius:10px;background:rgba(255,255,255,.12);color:#fff;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-weight:700}
+.tb:hover{background:rgba(255,255,255,.22)}
+.tb svg{width:20px;height:20px}
+#chapBtn{display:none}
+/* empty state */
+.drop{min-height:calc(100% - 64px);display:grid;place-items:center;padding:32px max(5vw,16px);background:linear-gradient(var(--sea) 0 34%,var(--bg) 34%)}
+.card{width:min(680px,100%);background:var(--bg);border-radius:22px;box-shadow:0 24px 60px rgba(4,30,36,.25);padding:clamp(24px,5vw,48px);text-align:center;border:2px dashed transparent;transition:border-color .2s}
+.drop.over .card{border-color:var(--coral)}
+.card svg{width:min(320px,80%);height:auto;display:block;margin:0 auto 8px}
+.card h2{font-size:clamp(28px,5vw,42px);line-height:1.05;margin:8px 0 10px;text-wrap:balance;font-weight:800}
+.card p{color:var(--mut);margin:0 auto 22px;max-width:46ch}
+.big{min-height:52px;padding:0 26px;border:0;border-radius:999px;background:var(--coral);color:#fff;font-weight:800;font-size:17px}
+.small{font-size:13px;color:var(--mut);margin-top:18px!important}
+.err{color:#c62f12;font-weight:700}
+/* reader */
+.reader{display:none;grid-template-columns:280px minmax(0,1fr);height:calc(100% - 64px)}
+body.has-book .reader{display:grid}body.has-book .drop{display:none}
+.rail{border-right:1px solid var(--line);overflow:auto;background:var(--sea2);padding:12px 8px 140px}
+.rail h3{font-size:13px;color:var(--mut);margin:6px 10px 8px;font-weight:700}
+.rail button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:10px;min-height:44px;line-height:1.3}
+.rail button:hover{background:var(--line)}
+.rail button.on{background:var(--sea);color:#fff;font-weight:700}
+.rail small{display:block;color:inherit;opacity:.65;font-size:13px}
+.page{overflow:auto;padding:clamp(24px,5vw,64px) max(5vw,18px) 200px;scroll-padding:120px}
+.page article{max-width:66ch;margin:0 auto;font-family:Literata,Georgia,serif;font-size:19px;line-height:1.75}
+.page h2{font-family:Figtree,sans-serif;font-size:clamp(28px,4vw,40px);line-height:1.08;text-wrap:balance;margin:0 0 28px}
+.page p{margin:0 0 1em}
+.s{cursor:pointer;border-radius:4px;transition:background .25s}
+.s:hover{background:var(--sea2)}
+.s.now{background:var(--lamp);box-shadow:0 0 0 3px var(--lamp)}
+/* dock */
+.dock{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);box-shadow:0 -10px 30px rgba(0,0,0,.08);padding:10px max(4vw,12px);padding-bottom:max(10px,env(safe-area-inset-bottom));display:none}
+body.has-book .dock{display:block}
+.prog{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--mut);max-width:980px;margin:0 auto}
+.prog .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;color:var(--ink)}
+.bar{height:6px;background:var(--line);border-radius:3px;max-width:980px;margin:8px auto 6px;cursor:pointer;position:relative}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--coral);border-radius:3px;width:0}
+.ctl{display:flex;align-items:center;justify-content:center;gap:6px;max-width:980px;margin:0 auto;flex-wrap:wrap}
+.ib{width:48px;height:48px;border:0;border-radius:50%;background:none;display:grid;place-items:center}
+.ib:hover{background:var(--sea2)}
+.ib svg{width:24px;height:24px}
+.play{width:62px;height:62px;background:var(--sea);color:#fff}
+.play:hover{background:var(--sea)}
+.play svg{width:30px;height:30px}
+.side{display:flex;gap:6px;align-items:center;margin-left:14px}
+select,.pill{min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px;font-size:16px}
+.pill{font-weight:700;display:inline-flex;align-items:center;gap:6px}
+.status{font-size:13px;color:var(--mut);text-align:center;min-height:18px;max-width:980px;margin:4px auto 0}
+/* settings sheet */
+.sheet{position:fixed;inset:0;background:rgba(5,20,24,.45);display:none;place-items:end center;z-index:5}
+.sheet.open{display:grid}
+.panel{width:min(560px,100%);background:var(--bg);border-radius:20px 20px 0 0;padding:24px 22px max(24px,env(safe-area-inset-bottom));max-height:90vh;overflow:auto}
+.panel h3{margin:0 0 4px;font-size:24px}
+.panel label{display:flex;gap:12px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:12px;margin:10px 0;cursor:pointer}
+.panel label input{margin-top:5px;width:18px;height:18px;accent-color:var(--coral)}
+.panel label b{display:block}
+.panel label span{color:var(--mut);font-size:14px}
+.panel select{width:100%;margin:6px 0 4px}
+.meter{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:10px 0 4px}.meter i{display:block;height:100%;width:0;background:var(--coral)}
+.row{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+@media(max-width:820px){
+ .reader{grid-template-columns:minmax(0,1fr)}
+ .rail{position:fixed;inset:0 25% 0 0;z-index:4;transform:translateX(-115%);transition:transform .25s;padding-top:max(16px,env(safe-area-inset-top));box-shadow:10px 0 40px rgba(0,0,0,.25)}
+ body.rail-open .rail{transform:none}
+ #chapBtn{display:inline-flex}
+ .tb .lbl{display:none}
+ .side{margin:4px 0 0;width:100%;justify-content:center}
+ .page article{font-size:18px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+ <button class="tb" id="chapBtn" aria-label="Chapters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+ <h1 id="title">Book Listener <span>· drop a book, hear it read</span></h1>
+ <button class="tb" id="openBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M6 10l6-6 6 6M5 20h14"/></svg><span class="lbl">Open book</span></button>
+ <button class="tb" id="voiceBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span class="lbl">Voice</span></button>
+ <input type="file" id="file" accept=".epub,.pdf,application/epub+zip,application/pdf" hidden>
+</header>
+
+<main class="drop" id="drop">
+ <div class="card">
+  <svg viewBox="0 0 320 170" aria-hidden="true">
+   <ellipse cx="160" cy="158" rx="120" ry="8" fill="currentColor" opacity=".08"/>
+   <path d="M40 40q60-14 118 6v108q-58-20-118-6z" fill="#e6f1f3" stroke="#0e4f5c" stroke-width="3"/>
+   <path d="M280 40q-60-14-118 6v108q58-20 118-6z" fill="#fff" stroke="#0e4f5c" stroke-width="3"/>
+   <g stroke="#0e4f5c" stroke-width="3" stroke-linecap="round" opacity=".35"><path d="M58 64q40-8 82 4M58 82q40-8 82 4M58 100q40-8 82 4M58 118q40-8 60 2"/></g>
+   <path d="M180 66q40-12 82-4" stroke="#ff6a45" stroke-width="10" stroke-linecap="round" opacity=".35"/>
+   <g stroke="#0e4f5c" stroke-width="3" stroke-linecap="round" opacity=".35"><path d="M180 84q40-12 82-4M180 102q40-12 82-4M180 120q30-8 60-4"/></g>
+   <g fill="none" stroke="#ff6a45" stroke-width="5" stroke-linecap="round"><path d="M226 30q10-10 0-20"/><path d="M244 36q20-18 0-38"/><path d="M262 42q30-26 0-56"/></g>
+  </svg>
+  <h2>Drop a book here and listen</h2>
+  <p>EPUB or PDF. It splits the book into chapters and reads it to you in a natural voice that runs on this device.</p>
+  <button class="big" id="pickBtn">Choose a book</button>
+  <p class="small" id="dropMsg">Your book never leaves this device. Works offline after the first visit.</p>
+ </div>
+</main>
+
+<div class="reader">
+ <nav class="rail" id="rail"><h3>Chapters</h3><div id="chaps"></div></nav>
+ <section class="page" id="page"><article id="text"></article></section>
+</div>
+
+<footer class="dock">
+ <div class="prog"><span class="nm" id="nowCh"></span><span id="nowPos"></span></div>
+ <div class="bar" id="bar"><i id="barFill"></i></div>
+ <div class="ctl">
+  <button class="ib" id="prevCh" aria-label="Previous chapter"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+  <button class="ib" id="back" aria-label="Back one sentence"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 3-6.2M4 4v4h4"/><path d="M14 9l-3 3 3 3"/></svg></button>
+  <button class="ib play" id="play" aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor" id="playIco"><path d="M8 5v14l11-7z"/></svg></button>
+  <button class="ib" id="fwd" aria-label="Forward one sentence"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v4h-4"/><path d="M10 9l3 3-3 3"/></svg></button>
+  <button class="ib" id="nextCh" aria-label="Next chapter"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+  <div class="side">
+   <select id="speed" aria-label="Speed"></select>
+   <button class="pill" id="voicePill"></button>
+  </div>
+ </div>
+ <div class="status" id="status"></div>
+</footer>
+
+<div class="sheet" id="sheet">
+ <div class="panel" role="dialog" aria-modal="true" aria-labelledby="vh">
+  <h3 id="vh">Voice</h3>
+  <label><input type="radio" name="eng" value="ai"><div><b>Natural AI voice</b><span>Kokoro, an open voice model that runs on this device. Downloads about 90 MB once, then works offline. English only.</span></div></label>
+  <label><input type="radio" name="eng" value="sys"><div><b>Device voice</b><span>The voices built into your phone or computer. Instant, every language. Tip: on iPhone and Mac, download an "Enhanced" or "Premium" voice in Settings › Accessibility › Spoken Content.</span></div></label>
+  <div id="aiOpts"><b>AI voice</b><select id="aiVoice"></select>
+   <label id="gpuRow"><input type="checkbox" id="gpu"><div><b>Use graphics card</b><span>Faster on computers with a good GPU, but a larger 310 MB download.</span></div></label>
+   <div class="meter"><i id="meter"></i></div><div class="small" id="aiState" style="margin:0">Not downloaded yet.</div>
+  </div>
+  <div id="sysOpts"><b>Device voice</b><select id="sysVoice"></select></div>
+  <div class="row"><button class="pill" id="testBtn">Test voice</button><button class="big" id="doneBtn">Done</button></div>
+ </div>
+</div>
+
+<audio id="aud" preload="auto"></audio>
+
+<script src="lib/jszip.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
