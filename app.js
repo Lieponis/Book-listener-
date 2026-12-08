@@ -8,8 +8,9 @@ const store = {
 };
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
-const set = Object.assign({ voices: {}, speed: 1, bg: true }, store.get('settings', {}));
+const set = Object.assign({ voices: {}, speed: 1, bgOn: false }, store.get('settings', {}));
 if (typeof set.voices !== 'object' || !set.voices) set.voices = {};
+delete set.bgOn;   // the first background try broke playback on iPhone: start everyone with it off
 const saveSet = () => store.set('settings', set);
 const synth = window.speechSynthesis;
 
@@ -131,19 +132,20 @@ function silentUrl() {
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
 }
 function bgKeep(on) {
-  if (on && set.bg) {
+  if (on && set.bgOn) {
     if (!keepEl) { keepEl = new Audio(silentUrl()); keepEl.loop = true; keepEl.setAttribute('playsinline', ''); }
     keepEl.play().catch(() => {});
     mediaMeta();
   } else if (keepEl) keepEl.pause();
 }
 setInterval(() => {
-  if (!playing || !synth || !book) return;
+  // only in the background, and only when turned on: on iPhone it fought with the voice in the foreground
+  if (!playing || !synth || !book || !set.bgOn || document.visibilityState !== 'hidden') return;
   if (synth.paused) { synth.resume(); return; }
-  if (!synth.speaking && !synth.pending && Date.now() - lastStart > 4000) playCurrent();   // the voice was dropped: carry on from here
+  if (!synth.speaking && !synth.pending && Date.now() - lastStart > 8000) playCurrent();   // the voice was dropped: carry on from here
 }, 2000);
 document.addEventListener('visibilitychange', () => {
-  if (!playing || !set.bg) return;
+  if (!playing || !set.bgOn) return;
   if (document.visibilityState === 'visible') { keepEl?.play().catch(() => {}); highlight(); }
 });
 function play() {
@@ -180,7 +182,7 @@ function playCurrent() {
   const offs = [], vol = fadeLevel();
   // In the background, read several paragraphs per go: iPhone tends to finish a sentence it has
   // started but may refuse to start a new one, so fewer starts means it keeps going longer.
-  const hidden = document.visibilityState === 'hidden' && set.bg, cap = hidden ? 6000 : 1500;
+  const hidden = document.visibilityState === 'hidden' && set.bgOn, cap = hidden ? 6000 : 1500;
   // while the sleep timer fades out, go sentence by sentence so the volume can step down
   while (j < ss.length && (ss[j].p === ss[i].p || hidden) && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < cap))) {
     if (j > i && ss[j].p !== ss[j - 1].p) text += '\n';
@@ -252,8 +254,8 @@ function closeSheet() { closeAllSheets(); }
 $('voiceBtn').onclick = $('voicePill').onclick = openSheet;
 $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
-$('bgMode').checked = set.bg;
-$('bgMode').onchange = e => { set.bg = e.target.checked; saveSet(); if (playing) bgKeep(set.bg); };
+$('bgMode').checked = set.bgOn;
+$('bgMode').onchange = e => { set.bgOn = e.target.checked; saveSet(); if (playing) bgKeep(set.bgOn); };
 $('sysVoice').onchange = () => { set.voices[lang] = voice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
 $('bookLang').onchange = e => {
   lang = e.target.value; if (book) store.set('lang:' + bookKey, lang);
