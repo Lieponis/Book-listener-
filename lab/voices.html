@@ -67,7 +67,7 @@ function row(v, m) {
   const d = document.createElement('div'); d.className = 'v' + (m ? ' pick' : '');
   d.innerHTML = `<div class="n"></div><button>Play</button>`;
   d.querySelector('.n').textContent = m ? `${m[2]} · ${m[1]}` : v.name;
-  const s = document.createElement('small'); s.textContent = `${v.name} · ${v.lang}${v.localService ? ' · on device' : ' · online'}`; d.querySelector('.n').appendChild(s);
+  const s = document.createElement('small'); s.textContent = `${v.name} · ${v.lang}${v.localService ? ' · on device' : ' · online'} · ${v.voiceURI}`; d.querySelector('.n').appendChild(s);
   d.querySelector('button').onclick = () => say(v);
   return d;
 }
@@ -83,7 +83,7 @@ function render() {
 }
 speechSynthesis.onvoiceschanged = render; render(); setTimeout(render, 800);
 $('copy').onclick = async () => {
-  const t = navigator.userAgent + '\n' + (window._voices || []).map(v => `${v.name} | ${v.lang} | ${v.localService ? 'local' : 'online'}`).join('\n');
+  const t = navigator.userAgent + '\n' + (window._voices || []).map(v => `${v.name} | ${v.lang} | ${v.localService ? 'local' : 'online'} | ${v.voiceURI}`).join('\n');
   try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { prompt('Copy this:', t); }
 };
 </script>
