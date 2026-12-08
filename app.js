@@ -8,7 +8,7 @@ const store = {
 };
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
-const set = Object.assign({ voices: {}, speed: 1 }, store.get('settings', {}));
+const set = Object.assign({ voices: {}, speed: 1, bg: true }, store.get('settings', {}));
 if (typeof set.voices !== 'object' || !set.voices) set.voices = {};
 const saveSet = () => store.set('settings', set);
 const synth = window.speechSynthesis;
@@ -120,12 +120,39 @@ function chapter(d) {
 }
 
 /* ---------- playback (the device's own voices) ---------- */
+/* Background: iPhone suspends a web app that leaves the screen unless it is playing audio. A silent
+   looping track keeps the app awake and shows lock-screen controls, so the voice can carry on, and a
+   watchdog restarts the voice if iPhone drops it. iPhone may still cut speech off: no web app can stop that. */
+let keepEl = null, lastStart = 0;
+function silentUrl() {
+  const n = 8000, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+function bgKeep(on) {
+  if (on && set.bg) {
+    if (!keepEl) { keepEl = new Audio(silentUrl()); keepEl.loop = true; keepEl.setAttribute('playsinline', ''); }
+    keepEl.play().catch(() => {});
+    mediaMeta();
+  } else if (keepEl) keepEl.pause();
+}
+setInterval(() => {
+  if (!playing || !synth || !book) return;
+  if (synth.paused) { synth.resume(); return; }
+  if (!synth.speaking && !synth.pending && Date.now() - lastStart > 4000) playCurrent();   // the voice was dropped: carry on from here
+}, 2000);
+document.addEventListener('visibilitychange', () => {
+  if (!playing || !set.bg) return;
+  if (document.visibilityState === 'visible') { keepEl?.play().catch(() => {}); highlight(); }
+});
 function play() {
   if (!book) return;
   playing = true; setPlayIcon();
+  bgKeep(true);
   playCurrent();
 }
-function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); }
+function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); bgKeep(false); }
 function stop() { pause(); }
 function halt() { token++; synth?.cancel(); }
 // Keep the screen awake while reading: iPhone stops built-in voices when the app goes to the background.
@@ -151,8 +178,15 @@ function playCurrent() {
   if (!ss[i]) return step(1, true);
   let text = '', j = i;
   const offs = [], vol = fadeLevel();
+  // In the background, read several paragraphs per go: iPhone tends to finish a sentence it has
+  // started but may refuse to start a new one, so fewer starts means it keeps going longer.
+  const hidden = document.visibilityState === 'hidden' && set.bg, cap = hidden ? 6000 : 1500;
   // while the sleep timer fades out, go sentence by sentence so the volume can step down
-  while (j < ss.length && ss[j].p === ss[i].p && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < 1500))) { offs.push(text.length); text += ss[j].t + ' '; j++; }
+  while (j < ss.length && (ss[j].p === ss[i].p || hidden) && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < cap))) {
+    if (j > i && ss[j].p !== ss[j - 1].p) text += '\n';
+    offs.push(text.length); text += ss[j].t + ' '; j++;
+  }
+  lastStart = Date.now();
   speak(text.trim(), tk, offs, i, j - 1, vol);
 }
 
@@ -218,6 +252,8 @@ function closeSheet() { closeAllSheets(); }
 $('voiceBtn').onclick = $('voicePill').onclick = openSheet;
 $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
+$('bgMode').checked = set.bg;
+$('bgMode').onchange = e => { set.bg = e.target.checked; saveSet(); if (playing) bgKeep(set.bg); };
 $('sysVoice').onchange = () => { set.voices[lang] = voice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
 $('bookLang').onchange = e => {
   lang = e.target.value; if (book) store.set('lang:' + bookKey, lang);
