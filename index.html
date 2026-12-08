@@ -146,7 +146,6 @@ select,.pill{height:40px;border:1px solid var(--rim);border-radius:999px;backgro
  .rail{right:16px;width:auto;bottom:calc(200px + env(safe-area-inset-bottom))}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-.bgrow{display:flex;gap:10px;align-items:flex-start;margin:14px 4px 0;font-size:15px}.bgrow input{width:20px;height:20px;accent-color:var(--tint);flex:none;margin-top:1px}.bgrow small{display:block;color:var(--mut);font-size:13px}
 </style>
 </head>
 <body>
@@ -199,7 +198,6 @@ select,.pill{height:40px;border:1px solid var(--rim);border-radius:999px;backgro
   <div><b>Book language</b><select id="bookLang"><option value="en">English</option><option value="lt">Lietuvių</option></select></div>
   <div><b>Voice</b><select id="sysVoice"></select></div>
   <p class="small" style="margin:10px 0 0">iPhone and Mac don't let web pages use downloaded "Premium" voices. To hear one anyway on iPhone, turn on Settings › Accessibility › Read &amp; Speak › Speak Screen, open a chapter here and swipe down from the top of the screen with two fingers. On Windows, Microsoft Edge offers the most natural voices.</p>
-  <label class="bgrow"><input type="checkbox" id="bgMode"> <span>Keep reading when the screen locks <small>(experimental, off by default: on some iPhones it stops the voice altogether)</small></span></label>
   <div class="row"><button class="pill" id="testBtn">Test voice</button><button class="big" id="doneBtn">Done</button></div>
  </div>
 </div>

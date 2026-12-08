@@ -8,9 +8,8 @@ const store = {
 };
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
-const set = Object.assign({ voices: {}, speed: 1, bgOn: false }, store.get('settings', {}));
+const set = Object.assign({ voices: {}, speed: 1 }, store.get('settings', {}));
 if (typeof set.voices !== 'object' || !set.voices) set.voices = {};
-delete set.bg;   // the first background try broke playback on iPhone: start everyone with it off
 const saveSet = () => store.set('settings', set);
 const synth = window.speechSynthesis;
 
@@ -121,40 +120,12 @@ function chapter(d) {
 }
 
 /* ---------- playback (the device's own voices) ---------- */
-/* Background: iPhone suspends a web app that leaves the screen unless it is playing audio. A silent
-   looping track keeps the app awake and shows lock-screen controls, so the voice can carry on, and a
-   watchdog restarts the voice if iPhone drops it. iPhone may still cut speech off: no web app can stop that. */
-let keepEl = null, lastStart = 0;
-function silentUrl() {
-  const n = 8000, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), w = (o, t) => [...t].forEach((c, k) => v.setUint8(o + k, c.charCodeAt(0)));
-  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
-  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
-}
-function bgKeep(on) {
-  if (on && set.bgOn) {
-    if (!keepEl) { keepEl = new Audio(silentUrl()); keepEl.loop = true; keepEl.setAttribute('playsinline', ''); }
-    keepEl.play().catch(() => {});
-    mediaMeta();
-  } else if (keepEl) keepEl.pause();
-}
-setInterval(() => {
-  // only in the background, and only when turned on: on iPhone it fought with the voice in the foreground
-  if (!playing || !synth || !book || !set.bgOn || document.visibilityState !== 'hidden') return;
-  if (synth.paused) { synth.resume(); return; }
-  if (!synth.speaking && !synth.pending && Date.now() - lastStart > 8000) playCurrent();   // the voice was dropped: carry on from here
-}, 2000);
-document.addEventListener('visibilitychange', () => {
-  if (!playing || !set.bgOn) return;
-  if (document.visibilityState === 'visible') { keepEl?.play().catch(() => {}); highlight(); }
-});
 function play() {
   if (!book) return;
   playing = true; setPlayIcon();
-  bgKeep(true);
   playCurrent();
 }
-function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); bgKeep(false); }
+function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); }
 function stop() { pause(); }
 function halt() { token++; synth?.cancel(); }
 // Keep the screen awake while reading: iPhone stops built-in voices when the app goes to the background.
@@ -175,21 +146,30 @@ function setPlayIcon() {
 function playCurrent() {
   const tk = ++token;
   highlight();
-  // Speak the rest of the paragraph in one go, so the voice phrases sentences together.
-  const ss = book.chapters[pos.c].sents, i = pos.i;
-  if (!ss[i]) return step(1, true);
-  let text = '', j = i;
-  const offs = [], vol = fadeLevel();
-  // In the background, read several paragraphs per go: iPhone tends to finish a sentence it has
-  // started but may refuse to start a new one, so fewer starts means it keeps going longer.
-  const hidden = document.visibilityState === 'hidden' && set.bgOn, cap = hidden ? 6000 : 1500;
-  // while the sleep timer fades out, go sentence by sentence so the volume can step down
-  while (j < ss.length && (ss[j].p === ss[i].p || hidden) && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < cap))) {
-    if (j > i && ss[j].p !== ss[j - 1].p) text += '\n';
-    offs.push(text.length); text += ss[j].t + ' '; j++;
+  if (!book.chapters[pos.c].sents[pos.i]) return step(1, true);
+  const vol = fadeLevel(), parts = [];
+  // Hand the voice the next paragraphs all at once (about half an hour of reading). The phone then
+  // reads straight through its own queue, which can keep going after the screen locks.
+  const many = vol === 1 && !sleep?.chapter;
+  let c = pos.c, i = pos.i, chars = 0;
+  while (c < book.chapters.length && chars < (many ? 30000 : 1)) {
+    const ss = book.chapters[c].sents;
+    if (i >= ss.length) { c++; i = 0; continue; }
+    const p = paraFrom(c, i, vol);
+    parts.push({ c, first: i, last: p.j - 1, text: p.text, offs: p.offs });
+    chars += p.text.length; i = p.j;
   }
-  lastStart = Date.now();
-  speak(text.trim(), tk, offs, i, j - 1, vol);
+  if (!parts.length) return step(1, true);
+  speakAll(parts, tk, vol);
+}
+// One paragraph per utterance, so the voice phrases sentences together.
+function paraFrom(c, i, vol) {
+  const ss = book.chapters[c].sents;
+  let text = '', j = i;
+  const offs = [];
+  // while the sleep timer fades out, go sentence by sentence so the volume can step down
+  while (j < ss.length && ss[j].p === ss[i].p && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < 1500))) { offs.push(text.length); text += ss[j].t + ' '; j++; }
+  return { text: text.trim(), offs, j };
 }
 
 let voices = [];
@@ -212,29 +192,38 @@ function checkLangVoice() {
     status(`This device has no ${LANGS[lang] || lang} voice, so another voice will read it. See Voice for tips.`);
   }
 }
-function speak(text, tk, offs = [0], first = pos.i, last = pos.i, vol = 1) {
+function speakAll(parts, tk, vol) {
   if (!synth) { status('This browser has no built-in voices.'); return pause(); }
-  const u = new SpeechSynthesisUtterance(text);
   const v = voice();
-  if (v) { u.voice = v; u.lang = v.lang; }
-  u.rate = set.speed;
-  u.volume = vol;
-  // follow along sentence by sentence while the paragraph is read
-  u.onboundary = e => {
-    if (tk !== token) return;
-    let k = 0; while (k + 1 < offs.length && offs[k + 1] <= e.charIndex) k++;
-    if (first + k !== pos.i) { pos.i = first + k; highlight(); }
-  };
-  u.onend = () => {
-    if (tk !== token || !playing) return;
-    pos.i = last;
-    if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
-    step(1, true);
-  };
-  u.onerror = e => { if (tk === token && playing && !/interrupted|canceled/.test(e.error)) { status('The voice stopped (' + e.error + '). Press play to try again.'); pause(); } };
+  const us = parts.map((p, k) => {
+    const u = new SpeechSynthesisUtterance(p.text);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = set.speed;
+    u.volume = vol;
+    u.onstart = () => {
+      if (tk !== token) return;
+      if (p.c !== pos.c) { pos = { c: p.c, i: p.first }; renderChapter(); }
+      else if (pos.i !== p.first) { pos.i = p.first; highlight(); }
+    };
+    // follow along sentence by sentence while the paragraph is read
+    u.onboundary = e => {
+      if (tk !== token) return;
+      let n = 0; while (n + 1 < p.offs.length && p.offs[n + 1] <= e.charIndex) n++;
+      if (p.c === pos.c && p.first + n !== pos.i) { pos.i = p.first + n; highlight(); }
+    };
+    u.onend = () => {
+      if (tk !== token || !playing) return;
+      if (p.c !== pos.c) { pos = { c: p.c, i: p.last }; renderChapter(); } else pos.i = p.last;
+      if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
+      if (k === parts.length - 1) step(1, true);   // queue used up: queue the next stretch
+      else if (parts[k + 1].c !== p.c && sleep?.chapter) { finishSleep(); }
+    };
+    u.onerror = e => { if (tk === token && playing && !/interrupted|canceled/.test(e.error)) { status('The voice stopped (' + e.error + '). Press play to try again.'); pause(); } };
+    return u;
+  });
+  const go = () => { if (tk === token) for (const u of us) synth.speak(u); };
   // iPhone needs the first speak() straight from the tap; after a cancel, give it a moment
-  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(() => { if (tk === token) synth.speak(u); }, 60); }
-  else synth.speak(u);
+  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
 }
 
 /* ---------- UI ---------- */
@@ -254,8 +243,6 @@ function closeSheet() { closeAllSheets(); }
 $('voiceBtn').onclick = $('voicePill').onclick = openSheet;
 $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
-$('bgMode').checked = set.bgOn;
-$('bgMode').onchange = e => { set.bgOn = e.target.checked; saveSet(); if (playing) bgKeep(set.bgOn); };
 $('sysVoice').onchange = () => { set.voices[lang] = voice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
 $('bookLang').onchange = e => {
   lang = e.target.value; if (book) store.set('lang:' + bookKey, lang);
