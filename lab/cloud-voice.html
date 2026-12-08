@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cloud voice lab</title>
+<style>
+  :root { color-scheme: light dark; --accent:#237f8b; font-family: -apple-system, system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --accent:#85ced1; } }
+  body { margin:0 auto; max-width:640px; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.note { opacity:.7; font-size:14px; margin:0 0 16px; }
+  label { display:block; font-size:13px; opacity:.8; margin:12px 0 4px; }
+  input, select, textarea { width:100%; box-sizing:border-box; font:inherit; padding:10px; border-radius:10px; border:1px solid #8884; background:transparent; }
+  textarea { min-height:160px; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  button { font:inherit; padding:12px 18px; border-radius:999px; border:0; background:var(--accent); color:#fff; margin-top:14px; }
+  button.secondary { background:#8883; color:inherit; }
+  #log { font:12px ui-monospace, monospace; white-space:pre-wrap; opacity:.8; margin-top:16px; }
+</style>
+</head>
+<body>
+<h1>Cloud voice lab</h1>
+<p class="note">Test page only, separate from the reader. Keys stay in this browser (localStorage) and go only to the provider you pick.</p>
+
+<label>Provider</label>
+<select id="provider">
+  <option value="azure">Microsoft Azure Speech (Neural)</option>
+  <option value="google">Google Cloud TTS (Chirp 3 HD)</option>
+</select>
+
+<div class="row">
+  <div><label>API key</label><input id="key" type="password" autocomplete="off"></div>
+  <div id="regionBox"><label>Azure region</label><input id="region" placeholder="westeurope"></div>
+</div>
+
+<label>Voice</label>
+<select id="voice"></select>
+
+<label>Text (paragraphs are read one after another)</label>
+<textarea id="text">It was a bright cold day in early spring, and the station clock had just struck nine when the train finally pulled in.
+
+"You're late," she said, without looking up from her book. "I've read three chapters waiting for you."
+
+Now lock the phone. If you can still hear this paragraph and the next one, background play works.
+
+This is the last test paragraph. The same voice should sound identical on the phone and on the computer.</textarea>
+
+<div class="row">
+  <button id="play">Play</button>
+  <button id="stop" class="secondary">Stop</button>
+</div>
+<audio id="audio" preload="auto"></audio>
+<div id="log"></div>
+
+<script>
+const VOICES = {
+  azure: [
+    ['en-US-AvaMultilingualNeural','Ava (US English)'],
+    ['en-US-AndrewMultilingualNeural','Andrew (US English)'],
+    ['en-US-EmmaMultilingualNeural','Emma (US English)'],
+    ['en-US-BrianMultilingualNeural','Brian (US English)'],
+    ['en-GB-SoniaNeural','Sonia (UK English)'],
+    ['en-GB-RyanNeural','Ryan (UK English)'],
+  ],
+  google: [
+    ['en-US-Chirp3-HD-Kore','Kore (US English, female)'],
+    ['en-US-Chirp3-HD-Aoede','Aoede (US English, female)'],
+    ['en-US-Chirp3-HD-Charon','Charon (US English, male)'],
+    ['en-US-Chirp3-HD-Puck','Puck (US English, male)'],
+  ],
+};
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+const log = m => { $('log').textContent = new Date().toLocaleTimeString() + '  ' + m + '\n' + $('log').textContent; };
+const store = JSON.parse(localStorage.getItem('cloudVoiceLab') || '{}');
+function save() { store.provider=$('provider').value; store[store.provider+'Key']=$('key').value; store.region=$('region').value; store.voice=$('voice').value; localStorage.setItem('cloudVoiceLab', JSON.stringify(store)); }
+function fillVoices() {
+  const p = $('provider').value;
+  $('voice').innerHTML = VOICES[p].map(([v,n]) => `<option value="${v}">${n}</option>`).join('');
+  if (store.voice && VOICES[p].some(([v]) => v === store.voice)) $('voice').value = store.voice;
+  $('key').value = store[p+'Key'] || '';
+  $('regionBox').style.display = p === 'azure' ? '' : 'none';
+}
+$('provider').value = store.provider || 'azure'; $('region').value = store.region || 'westeurope';
+fillVoices();
+$('provider').onchange = () => { fillVoices(); save(); };
+['key','region','voice'].forEach(id => $(id).onchange = save);
+
+const esc = s => s.replace(/[<>&'"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
+
+async function synth(text) {
+  const p = $('provider').value, key = $('key').value.trim(), voice = $('voice').value;
+  const lang = voice.split('-').slice(0,2).join('-');
+  if (p === 'azure') {
+    const ssml = `<speak version="1.0" xml:lang="${lang}"><voice name="${voice}">${esc(text)}</voice></speak>`;
+    const r = await fetch(`https://${$('region').value.trim()}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method:'POST',
+      headers:{ 'Ocp-Apim-Subscription-Key':key, 'Content-Type':'application/ssml+xml', 'X-Microsoft-OutputFormat':'audio-24khz-48kbitrate-mono-mp3' },
+      body: ssml });
+    if (!r.ok) throw new Error('Azure ' + r.status + ' ' + await r.text());
+    return URL.createObjectURL(await r.blob());
+  }
+  const r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(key), {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ input:{text}, voice:{languageCode:lang, name:voice}, audioConfig:{audioEncoding:'MP3'} }) });
+  if (!r.ok) throw new Error('Google ' + r.status + ' ' + await r.text());
+  const { audioContent } = await r.json();
+  const bin = Uint8Array.from(atob(audioContent), c => c.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bin], {type:'audio/mpeg'}));
+}
+
+// Queue: one audio element for everything (iOS keeps it alive on lock),
+// next clips fetched ahead so the switch on "ended" is instant.
+let chunks = [], idx = 0, pending = new Map(), runId = 0;
+const AHEAD = 3;
+function prefetch(from) {
+  for (let i = from; i < Math.min(chunks.length, from + AHEAD); i++)
+    if (!pending.has(i)) { const t0 = performance.now(); pending.set(i, synth(chunks[i]).then(u => { log(`clip ${i+1} ready in ${Math.round(performance.now()-t0)} ms`); return u; })); }
+}
+async function playIndex(i, id) {
+  if (id !== runId || i >= chunks.length) { if (i >= chunks.length) log('finished'); return; }
+  idx = i; prefetch(i);
+  try {
+    const url = await pending.get(i);
+    if (id !== runId) return;
+    audio.src = url; await audio.play();
+    navigator.mediaSession && (navigator.mediaSession.metadata = new MediaMetadata({ title: chunks[i].slice(0, 60), artist: 'Cloud voice lab', album: `Clip ${i+1} of ${chunks.length}` }));
+    log(`playing clip ${i+1}/${chunks.length}` + (document.hidden ? ' (screen off / background)' : ''));
+  } catch (e) { log('error: ' + e.message); }
+}
+audio.onended = () => { const u = audio.src; playIndex(idx + 1, runId); setTimeout(() => URL.revokeObjectURL(u), 5000); };
+$('play').onclick = () => {
+  save(); runId++;
+  chunks = $('text').value.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+  pending = new Map(); playIndex(0, runId);
+};
+$('stop').onclick = () => { runId++; audio.pause(); log('stopped'); };
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => audio.play());
+  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('nexttrack', () => playIndex(idx + 1, runId));
+  navigator.mediaSession.setActionHandler('previoustrack', () => playIndex(Math.max(0, idx - 1), runId));
+}
+document.addEventListener('visibilitychange', () => log('page ' + (document.hidden ? 'hidden' : 'visible')));
+</script>
+</body>
+</html>
