@@ -38,11 +38,13 @@
 <select id="voice"></select>
 
 <label>Text (paragraphs are read one after another)</label>
-<textarea id="text">Labas. Tai bandymas, ar debesų balsas skamba natūraliai ir vienodai telefone bei kompiuteryje.
+<textarea id="text">It was a bright cold day in early spring, and the station clock had just struck nine when the train finally pulled in.
 
-Užrakinkite telefoną ir patikrinkite, ar skaitymas tęsiasi.
+"You're late," she said, without looking up from her book. "I've read three chapters waiting for you."
 
-Hello. This is a test of a natural cloud voice that should sound the same on every device.</textarea>
+Now lock the phone. If you can still hear this paragraph and the next one, background play works.
+
+This is the last test paragraph. The same voice should sound identical on the phone and on the computer.</textarea>
 
 <div class="row">
   <button id="play">Play</button>
@@ -54,19 +56,18 @@ Hello. This is a test of a natural cloud voice that should sound the same on eve
 <script>
 const VOICES = {
   azure: [
-    ['lt-LT-OnaNeural','Ona (Lithuanian, female)'],
-    ['lt-LT-LeonasNeural','Leonas (Lithuanian, male)'],
-    ['en-US-AvaMultilingualNeural','Ava (English, multilingual)'],
-    ['en-US-AndrewMultilingualNeural','Andrew (English, multilingual)'],
-    ['en-GB-SoniaNeural','Sonia (English UK)'],
+    ['en-US-AvaMultilingualNeural','Ava (US English)'],
+    ['en-US-AndrewMultilingualNeural','Andrew (US English)'],
+    ['en-US-EmmaMultilingualNeural','Emma (US English)'],
+    ['en-US-BrianMultilingualNeural','Brian (US English)'],
+    ['en-GB-SoniaNeural','Sonia (UK English)'],
+    ['en-GB-RyanNeural','Ryan (UK English)'],
   ],
   google: [
-    ['lt-LT-Chirp3-HD-Kore','Kore (Lithuanian, female)'],
-    ['lt-LT-Chirp3-HD-Aoede','Aoede (Lithuanian, female)'],
-    ['lt-LT-Chirp3-HD-Charon','Charon (Lithuanian, male)'],
-    ['lt-LT-Chirp3-HD-Puck','Puck (Lithuanian, male)'],
-    ['en-US-Chirp3-HD-Kore','Kore (English)'],
-    ['en-US-Chirp3-HD-Charon','Charon (English)'],
+    ['en-US-Chirp3-HD-Kore','Kore (US English, female)'],
+    ['en-US-Chirp3-HD-Aoede','Aoede (US English, female)'],
+    ['en-US-Chirp3-HD-Charon','Charon (US English, male)'],
+    ['en-US-Chirp3-HD-Puck','Puck (US English, male)'],
   ],
 };
 const $ = id => document.getElementById(id);
