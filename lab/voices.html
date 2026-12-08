@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Built-in voice check</title>
+<style>
+  :root { color-scheme: light dark; --accent:#237f8b; font-family: -apple-system, system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --accent:#85ced1; } }
+  body { margin:0 auto; max-width:640px; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:16px; margin:24px 0 8px; }
+  p.note { opacity:.7; font-size:14px; margin:0 0 12px; }
+  .v { display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid #8884; border-radius:12px; margin:6px 0; }
+  .v.pick { border-color:var(--accent); }
+  .v .n { flex:1; font-size:14px; } .v small { display:block; opacity:.6; font-size:12px; }
+  button { font:inherit; padding:8px 14px; border-radius:999px; border:0; background:var(--accent); color:#fff; }
+  textarea { width:100%; box-sizing:border-box; font:inherit; padding:10px; border-radius:10px; border:1px solid #8884; background:transparent; min-height:80px; }
+  #copy { background:#8883; color:inherit; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>Built-in voice check</h1>
+<p class="note">Test page only, separate from the reader. Shows which English voices this device gives web apps, and which are on the shortlist.</p>
+<p class="note" id="env"></p>
+<textarea id="text">It was a bright cold day in early spring, and the station clock had just struck nine when the train finally pulled in. "You're late," she said, without looking up from her book.</textarea>
+
+<h2>Shortlist found on this device</h2>
+<div id="picks"></div>
+<h2>All other English voices here</h2>
+<div id="rest"></div>
+<button id="copy">Copy voice list (to send to Claude)</button>
+
+<script>
+// Shortlist: up to 4 most natural English voices per ecosystem (names as Web Speech reports them).
+const SHORTLIST = [
+  // Microsoft Edge (Windows, Mac): online Natural voices
+  ['Microsoft AvaMultilingual Online (Natural)', 'Microsoft Edge', 'Ava'],
+  ['Microsoft AndrewMultilingual Online (Natural)', 'Microsoft Edge', 'Andrew'],
+  ['Microsoft EmmaMultilingual Online (Natural)', 'Microsoft Edge', 'Emma'],
+  ['Microsoft BrianMultilingual Online (Natural)', 'Microsoft Edge', 'Brian'],
+  // Google on Android (Chrome)
+  ['Google US English 5 (Natural)', 'Android', 'US female 1'],
+  ['Google US English 1 (Natural)', 'Android', 'US female 2'],
+  ['Google US English 4 (Natural)', 'Android', 'US male 1'],
+  ['Google US English 3 (Natural)', 'Android', 'US male 2'],
+  // Google Chrome on desktop (only 3 English online voices)
+  ['Google US English', 'Chrome desktop', 'US female'],
+  ['Google UK English Female', 'Chrome desktop', 'UK female'],
+  ['Google UK English Male', 'Chrome desktop', 'UK male'],
+  // Apple (iPhone/Mac Safari): best voices Safari actually exposes
+  ['Ava', 'Apple', 'Ava'],
+  ['Samantha', 'Apple', 'Samantha'],
+  ['Daniel', 'Apple', 'Daniel (UK)'],
+  ['Karen', 'Apple', 'Karen (AU)'],
+];
+const $ = id => document.getElementById(id);
+$('env').textContent = navigator.userAgent;
+const match = v => SHORTLIST.find(([n]) => v.name === n || v.name.startsWith(n + ' ') || v.name.startsWith(n + ' -'));
+function say(v) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance($('text').value); u.voice = v; u.lang = v.lang;
+  speechSynthesis.speak(u);
+}
+function row(v, m) {
+  const d = document.createElement('div'); d.className = 'v' + (m ? ' pick' : '');
+  d.innerHTML = `<div class="n"></div><button>Play</button>`;
+  d.querySelector('.n').textContent = m ? `${m[2]} · ${m[1]}` : v.name;
+  const s = document.createElement('small'); s.textContent = `${v.name} · ${v.lang}${v.localService ? ' · on device' : ' · online'}`; d.querySelector('.n').appendChild(s);
+  d.querySelector('button').onclick = () => say(v);
+  return d;
+}
+function render() {
+  const vs = speechSynthesis.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
+  if (!vs.length) return;
+  $('picks').innerHTML = ''; $('rest').innerHTML = '';
+  const picked = vs.filter(match).sort((a, b) => SHORTLIST.indexOf(match(a)) - SHORTLIST.indexOf(match(b)));
+  picked.forEach(v => $('picks').appendChild(row(v, match(v))));
+  if (!picked.length) $('picks').textContent = 'None of the shortlisted voices are offered here.';
+  vs.filter(v => !match(v)).forEach(v => $('rest').appendChild(row(v)));
+  window._voices = vs;
+}
+speechSynthesis.onvoiceschanged = render; render(); setTimeout(render, 800);
+$('copy').onclick = async () => {
+  const t = navigator.userAgent + '\n' + (window._voices || []).map(v => `${v.name} | ${v.lang} | ${v.localService ? 'local' : 'online'}`).join('\n');
+  try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { prompt('Copy this:', t); }
+};
+</script>
+</body>
+</html>
