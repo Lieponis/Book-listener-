@@ -157,11 +157,35 @@ function playCurrent() {
 }
 
 let voices = [];
+// Most natural English voices web pages can get, max 4 per ecosystem (checked on Edge 157 and Safari 27.2).
+const BEST_EN = [
+  'Microsoft Ava Multilingual Online', 'Microsoft Andrew Multilingual Online', 'Microsoft Emma Multilingual Online', 'Microsoft Brian Multilingual Online', // Edge
+  'Google US English 5 (Natural)', 'Google US English 1 (Natural)', 'Google US English 4 (Natural)', 'Google US English 3 (Natural)', // Android
+  'Google US English', 'Google UK English Female', 'Google UK English Male', // Chrome desktop
+  'Samantha', 'Daniel', 'Karen', 'Moira', // Apple: Safari offers only these standard voices
+].map(n => n.replace(/\s+/g, '').toLowerCase());
+const squash = s => s.replace(/\s+/g, '').toLowerCase();
+function bestRank(v) {
+  const a = squash(v.name);
+  return BEST_EN.findIndex(b => a === b || a.startsWith(b + '-') || a.startsWith(b + '(') || (b.endsWith(')') && a.startsWith(b)));
+}
+// Apple's novelty voices (Bells, Zarvox...), Eloquence voices, and the lower "super-compact" copy when a better copy exists.
+function isJunkVoice(v) {
+  const id = v.voiceURI || '';
+  if (/^com\.apple\.speech\.synthesis\.voice\.|^com\.apple\.eloquence\./.test(id)) return true;
+  if (id.includes('.super-compact.')) return synth.getVoices().some(w => w.voiceURI === id.replace('.super-compact.', '.compact.'));
+  return false;
+}
 function fillVoices() {
   if (!synth) return;
   const want = lang;
   const score = v => (v.lang.toLowerCase().startsWith(want) ? 100 : 0) + (/premium|enhanced|natural|neural|siri/i.test(v.name) ? 20 : 0) + (/google/i.test(v.name) ? 8 : 0) + (v.localService ? 5 : 0) + (v.default ? 1 : 0);
-  voices = synth.getVoices().slice().sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  voices = synth.getVoices().filter(v => !isJunkVoice(v)).sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  // English: offer only the most natural voices this device has (up to 4 per ecosystem), in shortlist order.
+  if (want === 'en') {
+    const best = voices.filter(v => bestRank(v) >= 0).sort((a, b) => bestRank(a) - bestRank(b));
+    if (best.length) voices = best;
+  }
   $('sysVoice').innerHTML = voices.map((v, k) => `<option value="${k}">${esc(v.name)} (${esc(v.lang)})${v.localService ? '' : ' · needs internet'}</option>`).join('') || '<option>No voices found</option>';
   const k = voices.findIndex(v => v.voiceURI === set.voices[want]);
   $('sysVoice').value = String(Math.max(0, k));
