@@ -129,12 +129,13 @@ async function chapter(d) {
 function play() {
   if (!book) return;
   playing = true; setPlayIcon();
+  if (esVoice() && !am) esUnlock();
   if (am) { audio.play().catch(e => { status('Could not play the audio: ' + e.message); playing = false; setPlayIcon(); }); return; }
   playCurrent();
 }
-function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); if (am) audio.pause(); }
+function pause() { playing = false; setPlayIcon(); token++; synth?.cancel(); esAudio.pause(); if (am) audio.pause(); }
 function stop() { pause(); }
-function halt() { token++; synth?.cancel(); }
+function halt() { token++; synth?.cancel(); esAudio.pause(); }
 // Keep the screen awake while reading: iPhone stops built-in voices when the app goes to the background.
 let wake = null;
 async function keepAwake(on) {
@@ -154,13 +155,17 @@ function playCurrent() {
   const tk = ++token;
   highlight();
   // Speak the rest of the paragraph in one go, so the voice phrases sentences together.
-  const ss = book.chapters[pos.c].sents, i = pos.i;
-  if (!ss[i]) return step(1, true);
+  if (!book.chapters[pos.c].sents[pos.i]) return step(1, true);
+  const vol = fadeLevel(), { text, offs, j } = paraFrom(pos.c, pos.i, vol);
+  speak(text, tk, offs, pos.i, j - 1, vol);
+}
+function paraFrom(c, i, vol) {
+  const ss = book.chapters[c].sents;
   let text = '', j = i;
-  const offs = [], vol = fadeLevel();
+  const offs = [];
   // while the sleep timer fades out, go sentence by sentence so the volume can step down
   while (j < ss.length && ss[j].p === ss[i].p && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < 1500))) { offs.push(text.length); text += ss[j].t + ' '; j++; }
-  speak(text.trim(), tk, offs, i, j - 1, vol);
+  return { text: text.trim(), offs, j };
 }
 
 let voices = [];
@@ -169,21 +174,29 @@ function fillVoices() {
   const want = lang;
   const score = v => (v.lang.toLowerCase().startsWith(want) ? 100 : 0) + (/premium|enhanced|natural|neural|siri/i.test(v.name) ? 20 : 0) + (/google/i.test(v.name) ? 8 : 0) + (v.localService ? 5 : 0) + (v.default ? 1 : 0);
   voices = synth.getVoices().slice().sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
-  $('sysVoice').innerHTML = voices.map((v, k) => `<option value="${k}">${esc(v.name)} (${esc(v.lang)})${v.localService ? '' : ' · needs internet'}</option>`).join('') || '<option>No voices found</option>';
-  const k = voices.findIndex(v => v.voiceURI === set.voices[want]);
-  $('sysVoice').value = String(Math.max(0, k));
+  const es = ES_VOICES.map(([name, vv]) => { const id = 'es:' + (want === 'lt' ? 'lt' : 'en-us') + vv; return `<option value="${id}">eSpeak · ${name}</option>`; }).join('');
+  $('sysVoice').innerHTML = `<optgroup label="This device's voices">${voices.map((v, k) => `<option value="${k}">${esc(v.name)} (${esc(v.lang)})${v.localService ? '' : ' · needs internet'}</option>`).join('') || '<option disabled>No voices found</option>'}</optgroup><optgroup label="eSpeak · same on every device">${es}</optgroup>`;
+  const saved = set.voices[want] || '';
+  const k = voices.findIndex(v => v.voiceURI === saved);
+  $('sysVoice').value = saved.startsWith('es:') ? saved : String(Math.max(0, k));
+  if (!$('sysVoice').value) $('sysVoice').value = $('sysVoice').querySelector('option:not([disabled])')?.value || '';
   $('bookLang').value = LANGS[lang] ? lang : 'en';
   updatePill();
 }
 if (synth) synth.onvoiceschanged = () => { fillVoices(); checkLangVoice(); };
-const voice = () => voices[+$('sysVoice').value] || null;
+const voice = () => esVoice() ? null : voices[+$('sysVoice').value] || null;
+const esVoice = () => { const v = $('sysVoice').value || ''; return v.startsWith('es:') ? v.slice(3) : null; };
+// eSpeak NG: robotic but identical on every phone and computer, offline, light on the battery.
+const ES_VOICES = [['Male', ''], ['Male 2', '+Andy'], ['Female', '+f3'], ['Female 2', '+Annie']];
 function checkLangVoice() {
   if (!book || !voices.length) return;
-  if (!voices.some(v => v.lang.toLowerCase().startsWith(lang))) {
+  if (!esVoice() && !voices.some(v => v.lang.toLowerCase().startsWith(lang))) {
     status(`This device has no ${LANGS[lang] || lang} voice, so another voice will read it. See Voice for tips.`);
   }
 }
 function speak(text, tk, offs = [0], first = pos.i, last = pos.i, vol = 1) {
+  const ev = esVoice();
+  if (ev) return esSpeak(text, tk, offs, first, last, vol, ev);
   if (!synth) { status('This browser has no built-in voices.'); return pause(); }
   const u = new SpeechSynthesisUtterance(text);
   const v = voice();
@@ -208,10 +221,67 @@ function speak(text, tk, offs = [0], first = pos.i, last = pos.i, vol = 1) {
   else synth.speak(u);
 }
 
+/* ---------- eSpeak engine: makes a WAV per paragraph in a worker and plays it ---------- */
+const esAudio = new Audio(); esAudio.setAttribute('playsinline', '');
+let esW = null, esN = 0, esPre = null, esLoaded = false;
+const esCb = new Map();
+function esWorker() {
+  if (esW) return esW;
+  esW = new Worker('es-worker.js', { type: 'module' });
+  esW.onmessage = ({ data }) => { if (data.ready) return; const cb = esCb.get(data.id); esCb.delete(data.id); cb?.(data); };
+  esW.onerror = () => { for (const cb of esCb.values()) cb({ error: "eSpeak couldn't start in this browser." }); esCb.clear(); esW = null; };
+  return esW;
+}
+function esMake(text, v, vol) {
+  const key = [text, v, set.speed, vol].join('|');
+  if (esPre?.key === key) return esPre.p;
+  const id = ++esN;
+  const p = new Promise((res, rej) => {
+    esCb.set(id, d => d.error ? rej(new Error(d.error)) : (esLoaded = true, res(new Blob([d.wav], { type: 'audio/wav' }))));
+    esWorker().postMessage({ id, text, voice: v, wpm: Math.round(170 * set.speed), amp: Math.round(100 * vol) });
+  });
+  esPre = { key, p };
+  return p;
+}
+// iPhone only lets audio start from a tap: play a moment of silence during the tap, later paragraphs may then follow.
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+function esUnlock() { if (esAudio.src && !esAudio.paused) return; esAudio.src = SILENT; esAudio.play().catch(() => {}); }
+function nextPos(c, i) {
+  if (i + 1 < book.chapters[c].sents.length) return { c, i: i + 1 };
+  return c + 1 < book.chapters.length ? { c: c + 1, i: 0 } : null;
+}
+function esSpeak(text, tk, offs, first, last, vol, v) {
+  const slow = setTimeout(() => { if (tk === token && !esLoaded) status('Loading eSpeak voices (about 9 MB, first time only)…'); }, 600);
+  esMake(text, v, vol).then(blob => {
+    clearTimeout(slow);
+    if (tk !== token || !playing) return;
+    if (/eSpeak voices/.test($('status').textContent)) status('');
+    if (esAudio.src.startsWith('blob:')) URL.revokeObjectURL(esAudio.src);
+    esAudio.src = URL.createObjectURL(blob);
+    esAudio.playbackRate = 1;
+    esAudio.ontimeupdate = () => {
+      if (tk !== token || !esAudio.duration) return;
+      const ch = text.length * esAudio.currentTime / esAudio.duration;
+      let k = 0; while (k + 1 < offs.length && offs[k + 1] <= ch) k++;
+      if (first + k !== pos.i) { pos.i = first + k; highlight(); }
+    };
+    esAudio.onended = () => {
+      if (tk !== token || !playing) return;
+      pos.i = last;
+      if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
+      step(1, true);
+    };
+    esAudio.play().catch(e => { if (tk === token) { status('Tap play to continue (' + e.message + ').'); pause(); } });
+    // make the next paragraph while this one plays, so there is no gap
+    const n = nextPos(pos.c, last);
+    if (n && !(n.c !== pos.c && sleep?.chapter)) { const vv = fadeLevel(); esMake(paraFrom(n.c, n.i, vv).text, v, vv).catch(() => {}); }
+  }).catch(e => { clearTimeout(slow); if (tk === token) { status('eSpeak: ' + e.message); pause(); } });
+}
+
 /* ---------- UI ---------- */
 function status(t) { $('status').textContent = t; }
 function updatePill() {
-  $('voicePill').textContent = (voice()?.name || 'Voice').split(/[(-]/)[0].trim();
+  $('voicePill').textContent = esVoice() ? 'eSpeak' : (voice()?.name || 'Voice').split(/[(-]/)[0].trim();
 }
 $('speed').innerHTML = SPEEDS.map(s => `<option value="${s}">${s}×</option>`).join('');
 $('speed').value = String(set.speed);
@@ -226,16 +296,18 @@ function closeSheet() { closeAllSheets(); }
 $('voiceBtn').onclick = $('voicePill').onclick = openSheet;
 $('doneBtn').onclick = closeSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
-$('sysVoice').onchange = () => { set.voices[lang] = voice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
+$('sysVoice').onchange = () => { set.voices[lang] = esVoice() ? $('sysVoice').value : voice()?.voiceURI || ''; saveSet(); updatePill(); if (playing) go(pos.c, pos.i); };
 $('bookLang').onchange = e => {
   lang = e.target.value; if (book) store.set('lang:' + bookKey, lang);
   fillVoices(); status(''); checkLangVoice();
   if (playing) go(pos.c, pos.i);
 };
 $('testBtn').onclick = () => {
-  if (!synth) return;
   pause();
-  const u = new SpeechSynthesisUtterance(lang === 'lt' ? 'Labas. Štai kaip skambės jūsų knyga.' : 'Hello. This is how I will sound reading your book.');
+  const sample = lang === 'lt' ? 'Labas. Štai kaip skambės jūsų knyga.' : 'Hello. This is how I will sound reading your book.';
+  if (esVoice()) { esUnlock(); const tk = token; esMake(sample, esVoice(), 1).then(b => { if (tk !== token) return; esAudio.src = URL.createObjectURL(b); esAudio.onended = esAudio.ontimeupdate = null; esAudio.play().catch(() => {}); }).catch(e => status(e.message)); return; }
+  if (!synth) return;
+  const u = new SpeechSynthesisUtterance(sample);
   const v = voice(); if (v) { u.voice = v; u.lang = v.lang; } u.rate = set.speed;
   synth.cancel(); synth.speak(u);
 };
