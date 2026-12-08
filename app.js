@@ -10,7 +10,7 @@ const store = {
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
 const set = Object.assign({ voices: {}, speed: 1, bgOn: false }, store.get('settings', {}));
 if (typeof set.voices !== 'object' || !set.voices) set.voices = {};
-delete set.bgOn;   // the first background try broke playback on iPhone: start everyone with it off
+delete set.bg;   // the first background try broke playback on iPhone: start everyone with it off
 const saveSet = () => store.set('settings', set);
 const synth = window.speechSynthesis;
 
