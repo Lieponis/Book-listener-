@@ -55,7 +55,9 @@ const SHORTLIST = [
 ];
 const $ = id => document.getElementById(id);
 $('env').textContent = navigator.userAgent;
-const match = v => SHORTLIST.find(([n]) => v.name === n || v.name.startsWith(n + ' ') || v.name.startsWith(n + ' -'));
+// Compare without spaces: Edge reports "Ava Multilingual", other lists say "AvaMultilingual".
+const squash = s => s.replace(/\s+/g, '').toLowerCase();
+const match = v => SHORTLIST.find(([n]) => { const a = squash(v.name), b = squash(n); return a === b || a.startsWith(b + '-') || a.startsWith(b + '(') || (b.includes('(') && a.startsWith(b)); });
 function say(v) {
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance($('text').value); u.voice = v; u.lang = v.lang;
