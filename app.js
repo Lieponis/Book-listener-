@@ -146,30 +146,14 @@ function setPlayIcon() {
 function playCurrent() {
   const tk = ++token;
   highlight();
-  if (!book.chapters[pos.c].sents[pos.i]) return step(1, true);
-  const vol = fadeLevel(), parts = [];
-  // Hand the voice the next paragraphs all at once (about half an hour of reading). The phone then
-  // reads straight through its own queue, which can keep going after the screen locks.
-  const many = vol === 1 && !sleep?.chapter;
-  let c = pos.c, i = pos.i, chars = 0;
-  while (c < book.chapters.length && chars < (many ? 30000 : 1)) {
-    const ss = book.chapters[c].sents;
-    if (i >= ss.length) { c++; i = 0; continue; }
-    const p = paraFrom(c, i, vol);
-    parts.push({ c, first: i, last: p.j - 1, text: p.text, offs: p.offs });
-    chars += p.text.length; i = p.j;
-  }
-  if (!parts.length) return step(1, true);
-  speakAll(parts, tk, vol);
-}
-// One paragraph per utterance, so the voice phrases sentences together.
-function paraFrom(c, i, vol) {
-  const ss = book.chapters[c].sents;
+  // Speak the rest of the paragraph in one go, so the voice phrases sentences together.
+  const ss = book.chapters[pos.c].sents, i = pos.i;
+  if (!ss[i]) return step(1, true);
   let text = '', j = i;
-  const offs = [];
+  const offs = [], vol = fadeLevel();
   // while the sleep timer fades out, go sentence by sentence so the volume can step down
   while (j < ss.length && ss[j].p === ss[i].p && (j === i || (vol === 1 && !(sleep?.chapter && ss.length - j <= 5) && text.length + ss[j].t.length < 1500))) { offs.push(text.length); text += ss[j].t + ' '; j++; }
-  return { text: text.trim(), offs, j };
+  speak(text.trim(), tk, offs, i, j - 1, vol);
 }
 
 let voices = [];
@@ -192,38 +176,29 @@ function checkLangVoice() {
     status(`This device has no ${LANGS[lang] || lang} voice, so another voice will read it. See Voice for tips.`);
   }
 }
-function speakAll(parts, tk, vol) {
+function speak(text, tk, offs = [0], first = pos.i, last = pos.i, vol = 1) {
   if (!synth) { status('This browser has no built-in voices.'); return pause(); }
+  const u = new SpeechSynthesisUtterance(text);
   const v = voice();
-  const us = parts.map((p, k) => {
-    const u = new SpeechSynthesisUtterance(p.text);
-    if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = set.speed;
-    u.volume = vol;
-    u.onstart = () => {
-      if (tk !== token) return;
-      if (p.c !== pos.c) { pos = { c: p.c, i: p.first }; renderChapter(); }
-      else if (pos.i !== p.first) { pos.i = p.first; highlight(); }
-    };
-    // follow along sentence by sentence while the paragraph is read
-    u.onboundary = e => {
-      if (tk !== token) return;
-      let n = 0; while (n + 1 < p.offs.length && p.offs[n + 1] <= e.charIndex) n++;
-      if (p.c === pos.c && p.first + n !== pos.i) { pos.i = p.first + n; highlight(); }
-    };
-    u.onend = () => {
-      if (tk !== token || !playing) return;
-      if (p.c !== pos.c) { pos = { c: p.c, i: p.last }; renderChapter(); } else pos.i = p.last;
-      if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
-      if (k === parts.length - 1) step(1, true);   // queue used up: queue the next stretch
-      else if (parts[k + 1].c !== p.c && sleep?.chapter) { finishSleep(); }
-    };
-    u.onerror = e => { if (tk === token && playing && !/interrupted|canceled/.test(e.error)) { status('The voice stopped (' + e.error + '). Press play to try again.'); pause(); } };
-    return u;
-  });
-  const go = () => { if (tk === token) for (const u of us) synth.speak(u); };
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = set.speed;
+  u.volume = vol;
+  // follow along sentence by sentence while the paragraph is read
+  u.onboundary = e => {
+    if (tk !== token) return;
+    let k = 0; while (k + 1 < offs.length && offs[k + 1] <= e.charIndex) k++;
+    if (first + k !== pos.i) { pos.i = first + k; highlight(); }
+  };
+  u.onend = () => {
+    if (tk !== token || !playing) return;
+    pos.i = last;
+    if (sleep && !sleep.chapter && sleep.left <= 0) { playing = false; step(1, true); return finishSleep(); }
+    step(1, true);
+  };
+  u.onerror = e => { if (tk === token && playing && !/interrupted|canceled/.test(e.error)) { status('The voice stopped (' + e.error + '). Press play to try again.'); pause(); } };
   // iPhone needs the first speak() straight from the tap; after a cancel, give it a moment
-  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
+  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(() => { if (tk === token) synth.speak(u); }, 60); }
+  else synth.speak(u);
 }
 
 /* ---------- UI ---------- */
